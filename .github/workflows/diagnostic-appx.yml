@@ -86,14 +86,14 @@ jobs:
 
       - name: Build APPX
         shell: powershell
-        run: .\\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion 1.0.0.2
+        run: .\\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion 1.0.0.3
 
       - name: Validate APPX package contents
         shell: powershell
         run: |
           $makeappx = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
           if (-not $makeappx) { throw "makeappx.exe not found" }
-          $package = "output\BanditLauncher_1.0.0.2.appx"
+          $package = "output\BanditLauncher_1.0.0.3.appx"
           $unpack = Join-Path $env:RUNNER_TEMP "appx-validation"
           Remove-Item -Recurse -Force $unpack -ErrorAction SilentlyContinue
           & $makeappx unpack /p $package /d $unpack
@@ -105,7 +105,7 @@ jobs:
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "output\\BanditLauncher_1.0.0.2.appx" "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Force
+          Copy-Item "output\\BanditLauncher_1.0.0.3.appx" "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Force
           $hash = Get-FileHash "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Algorithm SHA256
           "$($hash.Hash.ToLowerInvariant())  BanditLauncher-ForgeRust-diagnostic.appx" | Set-Content -Path "dist\\SHA256SUMS.txt" -Encoding ascii
 
