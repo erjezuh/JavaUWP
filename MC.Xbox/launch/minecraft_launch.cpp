@@ -72,6 +72,49 @@ static void DestroyEmbeddedJvm(JavaVM*& vm, JNIEnv*& env) {
     WriteLog(L"Embedded JVM destroyed after launch preparation failure");
 }
 
+// Verify that a directory is writable by creating and removing a uniquely named probe file.
+// This is diagnostic only: a failed probe is logged but does not change launch behavior.
+static bool ProbeDirectoryWriteAccess(const std::wstring& directory, const wchar_t* label) {
+    const DWORD attrs = GetFileAttributesW(directory.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        WriteLogF(L"Temp directory probe [%s]: GetFileAttributes failed path=%s winerr=%u",
+            label, directory.c_str(), error);
+        return false;
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        WriteLogF(L"Temp directory probe [%s]: path is not a directory path=%s attrs=0x%08X",
+            label, directory.c_str(), attrs);
+        return false;
+    }
+
+    const std::wstring probePath = directory + L"\\.java-uwp-write-test-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".tmp";
+    HANDLE file = CreateFileW(probePath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        WriteLogF(L"Temp directory probe [%s]: CreateFile failed path=%s winerr=%u",
+            label, probePath.c_str(), error);
+        return false;
+    }
+
+    const char marker = 'x';
+    DWORD written = 0;
+    const BOOL writeOk = WriteFile(file, &marker, 1, &written, nullptr);
+    const DWORD writeError = writeOk ? ERROR_SUCCESS : GetLastError();
+    const BOOL flushOk = writeOk ? FlushFileBuffers(file) : FALSE;
+    const DWORD flushError = flushOk ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(file);
+    // FILE_FLAG_DELETE_ON_CLOSE normally removes the file; this is a harmless fallback.
+    DeleteFileW(probePath.c_str());
+
+    const bool ok = writeOk && written == 1 && flushOk;
+    WriteLogF(L"Temp directory probe [%s]: %s path=%s bytes=%u writeErr=%u flushErr=%u",
+        label, ok ? L"PASS" : L"FAIL", directory.c_str(), written, writeError, flushError);
+    return ok;
+}
+
 static constexpr wchar_t kEGLNativeWindowTypeProperty[] = L"EGLNativeWindowTypeProperty";
 
 static unsigned long long ShimPresentedFrames() {
@@ -913,7 +956,9 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     EnsureDirectoryTree(gameDir + L"\\resourcepacks");
     EnsureDirectoryTree(gameDir + L"\\screenshots");
     EnsureDirectoryTree(gameDir + L"\\config");
-    EnsureDirectoryTree(jnaTmpDir);
+    const bool jnaTmpCreated = EnsureDirectoryTree(jnaTmpDir);
+    WriteLogF(L"JNA/Java temp directory: path=%s ensure=%d", jnaTmpDir.c_str(), jnaTmpCreated ? 1 : 0);
+    ProbeDirectoryWriteAccess(jnaTmpDir, L"java.io.tmpdir / jna.tmpdir");
     EnsureDirectoryTree(launcherOverrideDir);
     DeleteDirectoryTree(gameDir + L"\\showdown");
     DeleteDirectoryTree(exeDir + L"\\showdown");
@@ -936,7 +981,9 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     } else {
         WriteLogF(L"Failed to set process current directory to gameDir err=%u", GetLastError());
     }
-    EnsureDirectoryTree(lwjglTmpDir);
+    const bool lwjglTmpCreated = EnsureDirectoryTree(lwjglTmpDir);
+    WriteLogF(L"LWJGL temp directory: path=%s ensure=%d", lwjglTmpDir.c_str(), lwjglTmpCreated ? 1 : 0);
+    ProbeDirectoryWriteAccess(lwjglTmpDir, L"LWJGL extraction directory");
     DeleteFileW(javaLog.c_str());
     DeleteFileW(stderrLogPath.c_str());
     DeleteFileW(fabricLogPath.c_str());
