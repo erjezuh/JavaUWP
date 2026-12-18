@@ -1073,6 +1073,17 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     vmOptionStorage.push_back("-XX:+PerfDisableSharedMem");
     WriteLog(L"JVM heap: -Xmx3G -Xms512M -XX:MaxDirectMemorySize=512M, G1 at 50ms pause target");
     vmOptionStorage.push_back("--enable-native-access=ALL-UNNAMED");
+    // Run before Minecraft/ForgeRust so Java-level temp access checks are captured
+    // independently of the native Win32 write probe above.
+    const std::wstring tempProbeAgent =
+        packageDir + L"\\runtime\\diagnostics\\temp-access-probe.jar";
+    if (GetFileAttributesW(tempProbeAgent.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        vmOptionStorage.push_back("-javaagent:" + w2a(fwd(tempProbeAgent)));
+        WriteLogF(L"Java temp access diagnostic agent enabled: %s", tempProbeAgent.c_str());
+    } else {
+        WriteLogF(L"Java temp access diagnostic agent missing: %s", tempProbeAgent.c_str());
+    }
+
     vmOptionStorage.push_back("--add-opens=jdk.zipfs/jdk.nio.zipfs=ALL-UNNAMED");
     const std::wstring selectedJavaBasePatchName =
         javaBasePatchName.empty() ? L"java-base-uwp-filesystem.jar" : javaBasePatchName;
