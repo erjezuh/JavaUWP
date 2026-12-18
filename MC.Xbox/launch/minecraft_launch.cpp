@@ -935,7 +935,9 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
         replaceAll(L"${launcher_version}", L"1");
         return arg;
     };
-    const std::wstring jnaTmpDir = gameDir + L"\\tmp";
+    // Use the app's LocalState root for native extraction. Profile/game subdirectories
+    // can be visible to Java but rejected by WindowsFileStore/JNA on Xbox UWP.
+    const std::wstring jnaTmpDir = exeDir + L"\\tmp";
     const std::wstring lwjglTmpDir = exeDir + L"\\tmp";
     const std::wstring launcherOverrideDir = gameDir + L"\\launcher-overrides";
     const std::wstring packagedNativesDir = packageDir + L"\\natives";
@@ -1136,8 +1138,7 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     }
     vmOptionStorage.push_back("-Djava.io.tmpdir=" + w2a(fwd(jnaTmpDir)));
     vmOptionStorage.push_back("-Djna.tmpdir=" + w2a(fwd(jnaTmpDir)));
-    vmOptionStorage.push_back("-Djna.nosys=true");
-    vmOptionStorage.push_back("-Djna.nounpack=true");
+    // Allow JNA to extract its bundled jnidispatch.dll into the verified LocalState temp directory.
     vmOptionStorage.push_back("-Djna.boot.library.name=jnidispatch");
     vmOptionStorage.push_back("-Djna.boot.library.path=" + w2a(fwd(nativesDir)));
     vmOptionStorage.push_back("-Djava.library.path=" + w2a(fwd(lwjglNativeDir)));
