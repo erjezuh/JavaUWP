@@ -913,7 +913,13 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     EnsureDirectoryTree(gameDir + L"\\resourcepacks");
     EnsureDirectoryTree(gameDir + L"\\screenshots");
     EnsureDirectoryTree(gameDir + L"\\config");
-    EnsureDirectoryTree(jnaTmpDir);
+    const bool jnaTmpReady = EnsureDirectoryTree(jnaTmpDir);
+    WriteLogF(L"JNA/Java temp directory setup: path=%s createdOrExists=%u",
+        jnaTmpDir.c_str(), jnaTmpReady);
+    const bool jnaTmpWritable = jnaTmpReady && ProbeDirectoryWritable(jnaTmpDir);
+    if (!jnaTmpWritable) {
+        WriteLogF(L"JNA/Java temp directory is not writable: %s", jnaTmpDir.c_str());
+    }
     EnsureDirectoryTree(launcherOverrideDir);
     DeleteDirectoryTree(gameDir + L"\\showdown");
     DeleteDirectoryTree(exeDir + L"\\showdown");
@@ -936,7 +942,13 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     } else {
         WriteLogF(L"Failed to set process current directory to gameDir err=%u", GetLastError());
     }
-    EnsureDirectoryTree(lwjglTmpDir);
+    const bool lwjglTmpReady = EnsureDirectoryTree(lwjglTmpDir);
+    WriteLogF(L"LWJGL temp directory setup: path=%s createdOrExists=%u",
+        lwjglTmpDir.c_str(), lwjglTmpReady);
+    const bool lwjglTmpWritable = lwjglTmpReady && ProbeDirectoryWritable(lwjglTmpDir);
+    if (!lwjglTmpWritable) {
+        WriteLogF(L"LWJGL temp directory is not writable: %s", lwjglTmpDir.c_str());
+    }
     DeleteFileW(javaLog.c_str());
     DeleteFileW(stderrLogPath.c_str());
     DeleteFileW(fabricLogPath.c_str());
