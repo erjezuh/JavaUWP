@@ -21,7 +21,11 @@ param(
     #   compile - stop after the compiled outputs and Java patches exist
     #   package - reuse compiled outputs from a restored build directory
     [ValidateSet("", "all", "compile", "package")]
-    [string]$Phase = ""
+    [string]$Phase = "",
+    # Microsoft-Edge identity experiment for hardware mouse input on Xbox, see
+    # docs/XBOX-MOUSE.md. Produces a second, separate package; it never replaces
+    # or updates the BanditVault.Launcher install.
+    [switch]$EdgeIdentity
 )
 
 $ErrorActionPreference = "Stop"
@@ -187,6 +191,23 @@ if ($baseVersionParts.Count -ne 4) {
 }
 $appVersionBase = "$($baseVersionParts[0]).$($baseVersionParts[1]).$($baseVersionParts[2])"
 
+$identityName = [string]$sourceManifest.Package.Identity.Name
+$identityPublisher = [string]$sourceManifest.Package.Identity.Publisher
+$signingPfxOverride = $null
+$signingPfxPasswordOverride = $null
+$cerFileName = "BanditVault-DevMode.cer"
+$packageFilePrefix = "BanditLauncher"
+if ($EdgeIdentity) {
+    $identityName = [string]$ProjectConfig.EdgeSpoofIdentityName
+    $identityPublisher = [string]$ProjectConfig.EdgeSpoofPublisher
+    $signingPfxOverride = Join-Path $root $ProjectConfig.EdgeSpoofCertificateFile
+    $signingPfxPasswordOverride = [string]$ProjectConfig.EdgeSpoofCertificatePassword
+    $cerFileName = [string]$ProjectConfig.EdgeSpoofCerFileName
+    $packageFilePrefix = "BanditLauncher-EdgeSpoof"
+    Write-Warning ("Edge identity enabled: the package will claim {0} with Publisher '{1}'." -f $identityName, $identityPublisher)
+    Write-Warning "It installs as a different app: it does not update BanditVault.Launcher and does not see its LocalState."
+}
+
 # Auto-increment local builds from the package manifest base version so installs
 # update in place while CI can provide an exact APPX_VERSION for nightlies.
 $verFile = Join-Path $root ".local\app_build.txt"
@@ -206,7 +227,7 @@ if ($AppxVersion) {
 }
 Ensure-Dir (Split-Path $verFile)
 Set-Content -Path $verFile -Value $appVersion -NoNewline
-$appx = Join-Path $outDir ("BanditLauncher_{0}.appx" -f $appVersion)
+$appx = Join-Path $outDir ("{0}_{1}.appx" -f $packageFilePrefix, $appVersion)
 
 $mcVersionSource = if ($McVersion) {
     "-McVersion"
@@ -444,7 +465,7 @@ public static class BuildRestartManager
 }
 
 if (-not $SkipStopAppProcesses) {
-    $packageName = $sourceManifest.Package.Identity.Name
+    $packageName = $identityName
     $lockPaths = if ($StopFileLockers) { @($appx) } else { @() }
     Stop-BuildBlockingProcesses `
         -PackageName $packageName `
@@ -518,6 +539,13 @@ Copy-Item $mcExe (Join-Path $pkg "MC.Xbox.exe")
 $manifestOut = Join-Path $pkg "AppxManifest.xml"
 $manifestText = [System.IO.File]::ReadAllText($manifestSourcePath)
 $manifestText = [regex]::Replace($manifestText, '(<Identity\b[^>]*\bVersion=")\d+\.\d+\.\d+\.\d+(")', ('${1}' + $appVersion + '${2}'))
+if ($EdgeIdentity) {
+    # Only the staged copy changes; MC.Xbox/Package.appxmanifest keeps the real
+    # identity so nothing else in the build depends on the experiment.
+    $manifestText = [regex]::Replace($manifestText, '(<Identity\b[^>]*\bName=")[^"]*(")', ('${1}' + $identityName + '${2}'))
+    $manifestText = [regex]::Replace($manifestText, '(<Identity\b[^>]*\bPublisher=")[^"]*(")', ('${1}' + $identityPublisher + '${2}'))
+    $manifestText = [regex]::Replace($manifestText, '(<PublisherDisplayName>)[^<]*(</PublisherDisplayName>)', ('${1}' + $ProjectConfig.EdgeSpoofPublisherDisplayName + '${2}'))
+}
 [System.IO.File]::WriteAllText($manifestOut, $manifestText)
 Write-Host "App package version: $appVersion"
 
@@ -1402,12 +1430,16 @@ Write-Host "=== Packaging ==="
 
 # One certificate, one Publisher, every build. See scripts/appx-signing.ps1.
 . (Join-Path $root "scripts\appx-signing.ps1")
-$manifestPublisher = [string]$sourceManifest.Package.Identity.Publisher
-$manifestName = [string]$sourceManifest.Package.Identity.Name
+$manifestPublisher = $identityPublisher
+$manifestName = $identityName
+# The Edge certificate is chosen by the build, not by the environment: CI exports
+# the BanditVault PFX for the normal package and must not leak into this one.
+$resolvedSigningPfx = if ($signingPfxOverride) { $signingPfxOverride } else { $SigningPfxPath }
+$resolvedSigningPassword = if ($signingPfxOverride) { $signingPfxPasswordOverride } else { $SigningPfxPassword }
 $signing = Resolve-AppxSigningContext `
     -RepositoryRoot $root `
-    -PfxPath $SigningPfxPath `
-    -PfxPassword $SigningPfxPassword `
+    -PfxPath $resolvedSigningPfx `
+    -PfxPassword $resolvedSigningPassword `
     -ExpectedSubject $manifestPublisher `
     -AllowGenerate:(-not ($env:GITHUB_ACTIONS -eq 'true' -or $env:CI -eq 'true'))
 Write-Host ("Signing certificate: {0} ({1})" -f $signing.Subject, $signing.Source)
@@ -1464,7 +1496,7 @@ Write-Host ("Signed appx with {0} (signature status: {1})" -f $signing.Subject, 
 # Derived from the package path itself: $outDir is reused as a loop variable by
 # the per-version compat mod build above, so it no longer points at the output
 # directory by the time packaging finishes.
-$appxCer = Join-Path (Split-Path -Parent $appx) "BanditVault-DevMode.cer"
+$appxCer = Join-Path (Split-Path -Parent $appx) $cerFileName
 Export-AppxSigningCertificate -SigningContext $signing -CerPath $appxCer | Out-Null
 Write-Host "Exported signing certificate: $appxCer"
 if (-not (Test-Path $appx)) { throw "Appx package was not created" }

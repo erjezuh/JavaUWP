@@ -99,3 +99,10 @@ xbox.json
 # docs/SIGNING.md) or override it with APPX_CERT_PFX_BASE64 in CI.
 !/signing/BanditVault-DevMode.pfx
 !/signing/BanditVault-DevMode.cer
+
+# Experimental Microsoft-Edge identity (see docs/XBOX-MOUSE.md). It needs its own
+# throwaway key because the Publisher has to equal the certificate subject, and
+# the subject here is the Microsoft one the manifest claims. It is not a
+# Microsoft key and cannot sign anything Microsoft ships.
+!/signing/EdgeSpoof-DevMode.pfx
+!/signing/EdgeSpoof-DevMode.cer

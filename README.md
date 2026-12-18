@@ -94,6 +94,7 @@ To use another controller mod, turn **Bandit Controller** off for that profile b
 
 - **Main nightly** uses the optional mouse relay. A browser page is available from the launcher. Companion downloads for Windows, Android and iOS are on the [Mouse Relay release](https://github.com/veroxsity/JavaUWP/releases/tag/mouse-relay-nightly).
 - **Native mouse nightly** accepts a USB mouse directly. Launcher Settings has separate menu and game mouse sensitivity controls.
+- **Hardware mouse is gated by the console, not by the app.** If a USB mouse still does not move the cursor, `build.ps1 -EdgeIdentity` builds an experimental second package that installs under the Microsoft Edge identity, which is the only known way to ask the shell for a physical pointer. It is a separate app with its own saves, and it cannot be published to the Store. See [docs/XBOX-MOUSE.md](docs/XBOX-MOUSE.md).
 
 ## Remote Files
 

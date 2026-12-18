@@ -252,14 +252,53 @@ jobs:
             exit 1
           }
 
+      # Second package, same compiled outputs, Edge identity. It installs as a
+      # different app (PFN Microsoft.MicrosoftEdge_8wekyb3d8bbwe), so it is only
+      # an artifact for testing hardware mouse input on the console.
+      - name: Build Edge-identity APPX
+        id: build-edge
+        shell: powershell
+        run: |
+          try {
+            .\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion $env:APPX_VERSION -Phase package -EdgeIdentity
+            if ($LASTEXITCODE -ne 0) { throw "build.ps1 exited with code $LASTEXITCODE" }
+          } catch {
+            Write-Host "::error title=Edge identity build::$($_.Exception.Message)"
+            exit 1
+          }
+
+      - name: Validate Edge-identity APPX
+        shell: powershell
+        run: |
+          try {
+            .\scripts\validate-appx-package.ps1 `
+              -AppxPath "output\BanditLauncher-EdgeSpoof_$env:APPX_VERSION.appx" `
+              -CerPath "output\EdgeSpoof-DevMode.cer" `
+              -SigningPfxPath "signing\EdgeSpoof-DevMode.pfx" `
+              -SigningPfxPassword "banditvault-edgespoof" `
+              -ExpectedName "Microsoft.MicrosoftEdge" `
+              -ExpectedPublisher "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" `
+              -ExpectedVersion $env:APPX_VERSION `
+              -ExpectedArchitecture x64
+          } catch {
+            Write-Host "::error title=Edge APPX validation::$($_.Exception.Message)"
+            exit 1
+          }
+
       - name: Stage APPX, certificate and checksum
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "output\$env:APPX_FILE" "dist\BanditLauncher-verify.appx" -Force
           Copy-Item "output\BanditVault-DevMode.cer" "dist\BanditVault-DevMode.cer" -Force
-          $hash = Get-FileHash "dist\BanditLauncher-verify.appx" -Algorithm SHA256
-          "$($hash.Hash.ToLowerInvariant())  BanditLauncher-verify.appx" | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
+          Copy-Item "output\BanditLauncher-EdgeSpoof_$env:APPX_VERSION.appx" "dist\BanditLauncher-EdgeSpoof.appx" -Force
+          Copy-Item "output\EdgeSpoof-DevMode.cer" "dist\EdgeSpoof-DevMode.cer" -Force
+          $lines = @()
+          foreach ($file in @("BanditLauncher-verify.appx", "BanditLauncher-EdgeSpoof.appx")) {
+            $hash = Get-FileHash "dist\$file" -Algorithm SHA256
+            $lines += "$($hash.Hash.ToLowerInvariant())  $file"
+          }
+          $lines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
 
       - name: Upload verified APPX
         uses: actions/upload-artifact@v6
@@ -268,6 +307,8 @@ jobs:
           path: |
             dist/BanditLauncher-verify.appx
             dist/BanditVault-DevMode.cer
+            dist/BanditLauncher-EdgeSpoof.appx
+            dist/EdgeSpoof-DevMode.cer
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14

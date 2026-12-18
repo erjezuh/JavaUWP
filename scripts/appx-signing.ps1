@@ -212,9 +212,15 @@ function Export-AppxSigningCertificate {
 }
 
 function ConvertTo-AppxBase32 {
-    param([Parameter(Mandatory = $true)][byte[]]$Bytes)
+    param(
+        [Parameter(Mandatory = $true)][byte[]]$Bytes,
+        [int]$Length = 13
+    )
 
-    $alphabet = 'abcdefghijklmnopqrstuvwxyz234567'
+    # Crockford base32, not RFC 4648: Microsoft's publisher id alphabet contains
+    # 0,1,8,9 and omits i,l,o,u, and only this one reproduces the well-known
+    # Microsoft id. A package family name keeps the first 13 characters.
+    $alphabet = '0123456789abcdefghjkmnpqrstvwxyz'
     $builder = New-Object System.Text.StringBuilder
     $bits = 0
     $value = 0
@@ -229,7 +235,9 @@ function ConvertTo-AppxBase32 {
     if ($bits -gt 0) {
         [void]$builder.Append($alphabet[($value -shl (5 - $bits)) -band 31])
     }
-    return $builder.ToString()
+    $encoded = $builder.ToString()
+    if ($encoded.Length -gt $Length) { $encoded = $encoded.Substring(0, $Length) }
+    return $encoded
 }
 
 function Get-AppxPackageFamilyName {

@@ -4,6 +4,12 @@ Notable changes to Bandit Launcher. Nightly packages are numbered by build revis
 
 ## 2026-12-18
 
+### Added
+
+**Optional Microsoft-Edge identity for hardware mouse.** The Xbox shell only hands a physical pointer to apps it allows, and Microsoft Edge is one of them. `build.ps1 -EdgeIdentity` now produces a second package with `Identity Name="Microsoft.MicrosoftEdge"` and the matching Publisher, signed by `signing/EdgeSpoof-DevMode.pfx`, whose subject is that same publisher string. The package family name comes out as `Microsoft.MicrosoftEdge_8wekyb3d8bbwe`, which is what the experiment is about. It is a *separate app*: it never updates `BanditVault.Launcher` and never sees its LocalState, the two certificates are different, and CI publishes it as `BanditLauncher-EdgeSpoof.appx` next to the normal package. See [docs/XBOX-MOUSE.md](docs/XBOX-MOUSE.md) — including the part that says nobody has documented that the allowlist is keyed on the family name.
+
+**The package family name printed by the build was wrong.** `ConvertTo-AppxBase32` used the RFC 4648 alphabet, but Microsoft's publisher id is Crockford base32 over the first 8 bytes of the SHA-256 of the UTF-16LE publisher string. Only the second one reproduces the well-known `8wekyb3d8bbwe`, so every package family name in the logs, the validator output and the docs was off. `BanditVault.Launcher` with `CN=BanditVault` is `BanditVault.Launcher_r9d4qta1rpjdr`.
+
 ### Fixed
 
 **Packages install again, and updates keep their data.** Every CI build used to generate a brand new self-signed certificate because `staging\certs` is never cached, so each package was signed by a key the console had never seen. Device Portal answered an update with `0x80070005 Access denied`, and a clean install with the generic "For some reason it didn't work" dialog. Builds are now signed by the single certificate in `signing\`, publish the matching `.cer` next to every package, and stop instead of inventing a certificate when one is missing. `scripts\validate-appx-package.ps1` checks the identity, version, architecture, assets and signature of each package before it is uploaded. See [docs/SIGNING.md](docs/SIGNING.md).

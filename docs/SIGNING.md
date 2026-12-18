@@ -21,6 +21,8 @@ That gives two hard rules, and both were being broken before:
 | --- | --- |
 | `signing/BanditVault-DevMode.pfx` | The one code-signing certificate every build uses (password `banditvault-devmode`). |
 | `signing/BanditVault-DevMode.cer` | The public half. Import this once on the console. |
+| `signing/EdgeSpoof-DevMode.pfx` | Only for the optional `-EdgeIdentity` package (password `banditvault-edgespoof`). Its subject is the Microsoft publisher string, because that identity is what the mouse experiment needs. It is a throwaway key, not a Microsoft one. |
+| `signing/EdgeSpoof-DevMode.cer` | The public half of that certificate. It is a different key: import it too if you install the Edge-identity package. |
 | `scripts/appx-signing.ps1` | Resolves, validates and exports the signing identity. |
 | `scripts/validate-appx-package.ps1` | Unpacks a built package and checks identity, version, architecture, assets and signature. |
 
@@ -100,6 +102,22 @@ instead of generating a certificate when `GITHUB_ACTIONS` or `CI` is set.
     -ExpectedVersion 1.0.25.42 `
     -ExpectedArchitecture x64
 ```
+
+The Edge-identity package is a second artifact and is validated the same way:
+
+```powershell
+.\scripts\validate-appx-package.ps1 `
+    -AppxPath output\BanditLauncher-EdgeSpoof_1.0.25.12.appx `
+    -CerPath output\EdgeSpoof-DevMode.cer `
+    -SigningPfxPath signing\EdgeSpoof-DevMode.pfx `
+    -SigningPfxPassword banditvault-edgespoof `
+    -ExpectedName Microsoft.MicrosoftEdge `
+    -ExpectedPublisher "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" `
+    -ExpectedArchitecture x64
+```
+
+See [XBOX-MOUSE.md](XBOX-MOUSE.md) for what that identity is for and what it
+costs (a different package family name, so a different app with its own data).
 
 The script prints the package family name, so the same console identity can be
 confirmed between two builds. Every workflow runs it before uploading, and a

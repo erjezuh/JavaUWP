@@ -43,4 +43,18 @@ $ProjectConfig = [ordered]@{
     DevCertificateFileName   = "signing/BanditVault-DevMode.pfx"
     DevCertificatePassword   = "banditvault-devmode"
     DefaultCertificateSubject = "CN=BanditVault"
+    # Optional identity for the Xbox hardware-mouse experiment (docs/XBOX-MOUSE.md).
+    # The shell appears to gate a physical pointer per package identity, and
+    # Microsoft Edge is the package it lets through. Build with -EdgeIdentity to
+    # produce a second, separate package that claims that identity. It installs as
+    # a different app (PFN Microsoft.MicrosoftEdge_8wekyb3d8bbwe), so it never
+    # updates the BanditVault.Launcher install and never shares its LocalState.
+    EdgeSpoofIdentityName      = "Microsoft.MicrosoftEdge"
+    # The Publisher has to equal the signing certificate subject character by
+    # character, and this string decides the publisher hash inside the PFN.
+    EdgeSpoofPublisher         = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
+    EdgeSpoofPublisherDisplayName = "Microsoft Corporation"
+    EdgeSpoofCertificateFile   = "signing/EdgeSpoof-DevMode.pfx"
+    EdgeSpoofCertificatePassword = "banditvault-edgespoof"
+    EdgeSpoofCerFileName       = "EdgeSpoof-DevMode.cer"
 }
