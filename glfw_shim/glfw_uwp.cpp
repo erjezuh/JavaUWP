@@ -3040,8 +3040,12 @@ extern "C" __declspec(dllexport) void glfwSetInputMode(GLFWwindow*, int mode, in
         return;
     }
 
+    const int previousMode = g_cursorMode;
     g_cursorMode = value;
     g_cursorDisabled = (value == GLFW_CURSOR_DISABLED);
+    ShimLog("glfwSetInputMode(GLFW_CURSOR) previous=%d requested=%d disabled=%d companion=%d owner=%ld",
+        previousMode, value, g_cursorDisabled ? 1 : 0,
+        MouseCompanionActive() ? 1 : 0, (long)CurrentCursorInputOwner());
     PushMouseHostState();
     if (!g_cursorDisabled) {
         if (g_pending_cursor_valid) {
@@ -3066,12 +3070,14 @@ extern "C" __declspec(dllexport) void glfwSetInputMode(GLFWwindow*, int mode, in
 
     if (g_cursorDisabled) {
         const HRESULT hr = g_coreWindow->SetPointerCapture();
+        ShimLog("Gameplay pointer capture requested hr=0x%08X", hr);
         if (FAILED(hr) && g_mouse_log_count < 8) {
             ++g_mouse_log_count;
             ShimLog("SetPointerCapture(cursor disabled) failed hr=0x%08X", hr);
         }
     } else if (!AnyMouseButtonDown()) {
-        g_coreWindow->ReleasePointerCapture();
+        const HRESULT hr = g_coreWindow->ReleasePointerCapture();
+        ShimLog("Menu pointer capture released hr=0x%08X", hr);
     }
 }
 extern "C" __declspec(dllexport) int  glfwRawMouseMotionSupported(void) { return GLFW_FALSE; }
