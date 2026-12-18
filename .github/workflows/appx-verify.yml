@@ -42,7 +42,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v5
         with:
-          fetch-depth: 0
+          # a verification build needs no history, and a shallow clone is far
+          # less likely to trip over a slow connection on the runner
+          fetch-depth: 1
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
