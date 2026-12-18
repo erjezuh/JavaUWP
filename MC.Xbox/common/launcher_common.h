@@ -20,6 +20,7 @@ std::string w2a(const std::wstring& w);
 std::wstring a2w(const char* utf8);
 
 bool EnsureDirectoryTree(const std::wstring& path);
+bool ProbeDirectoryWritable(const std::wstring& path);
 bool DirectoryExists(const std::wstring& path);
 std::wstring GetParentDir(const std::wstring& path);
 std::wstring GetFileName(const std::wstring& path);
