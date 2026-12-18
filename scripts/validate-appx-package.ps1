@@ -127,6 +127,18 @@ if (-not $SkipUnpack) {
             Assert-Check (Test-Path -LiteralPath (Join-Path $unpackRoot $file)) "package contains $file"
         }
 
+        # The build certificate's private key must never travel with the package.
+        $keyFiles = @(Get-ChildItem -LiteralPath $unpackRoot -Recurse -File -Include *.pfx, *.p12, *.snk, *.key -ErrorAction SilentlyContinue)
+        foreach ($keyFile in $keyFiles) { Write-Host "  key material $($keyFile.FullName)" }
+        Assert-Check ($keyFiles.Count -eq 0) "package contains no private key material"
+
+        # The staged runtimes are copied in bulk, so check the launcher's own entry
+        # points: a jre without bin\java.exe installs and then cannot start.
+        foreach ($runtime in @("jre", "jre21")) {
+            Assert-Check (Test-Path -LiteralPath (Join-Path $unpackRoot "$runtime\bin\java.exe")) "package contains $runtime\bin\java.exe"
+            Assert-Check (Test-Path -LiteralPath (Join-Path $unpackRoot "$runtime\conf\security\xbox.properties")) "package contains the $runtime Xbox security properties"
+        }
+
         # A missing VCLibs framework package is the classic "installs, then dies at
         # activation" case, so report what the manifest asks for.
         $dependencies = @($manifest.Package.Dependencies.PackageDependency | Where-Object { $_ })
