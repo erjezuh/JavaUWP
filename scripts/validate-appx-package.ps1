@@ -179,6 +179,10 @@ if ($SigningPfxPath -and (Test-Path -LiteralPath $SigningPfxPath)) {
 
 if ($CerPath) {
     Assert-Check (Test-Path -LiteralPath $CerPath) "public certificate $CerPath exists next to the package"
+    # This .cer is what a user imports into Trusted People. If it is not the very
+    # certificate that signed the package, the console answers 0x800B0109.
+    $publicCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path -LiteralPath $CerPath).Path)
+    Assert-Check ($publicCert.Thumbprint -eq $signer.Thumbprint) "the exported .cer is the certificate that signed the package"
 }
 
 Write-Host "APPX validation passed."
