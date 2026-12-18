@@ -1,6 +1,7 @@
 name: Diagnostic APPX build
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - diagnostic/forgerust-tmp-write-check
