@@ -892,6 +892,15 @@ function Build-JavaBaseUwpFilesystemPatch {
         } finally {
             $reader.Dispose()
         }
+
+        $providerEntry = $srcArchive.Entries | Where-Object { $_.FullName -eq "java.base/sun/nio/fs/WindowsFileSystemProvider.java" } | Select-Object -First 1
+        if (-not $providerEntry) { throw "WindowsFileSystemProvider.java not found inside $srcZip" }
+        $reader = [System.IO.StreamReader]::new($providerEntry.Open())
+        try {
+            $providerSource = $reader.ReadToEnd()
+        } finally {
+            $reader.Dispose()
+        }
     } finally {
         $srcArchive.Dispose()
     }
@@ -937,6 +946,75 @@ function Build-JavaBaseUwpFilesystemPatch {
     $windowsPathSourcePath = Join-Path $javaBasePatchSrcDir "sun\nio\fs\WindowsPath.java"
     [System.IO.File]::WriteAllText($windowsPathSourcePath, $windowsPathSource)
     $javaBasePatchSources += $windowsPathSourcePath
+
+    # Xbox UWP can allow real file creation while WindowsFileStore.create() throws
+    # AccessDeniedException. That makes Files.isWritable(directory) incorrectly false.
+    # For directories only, fall back to a real create/delete probe when volume metadata
+    # cannot be queried. Keep normal ACL and file-readonly checks intact.
+    $oldProviderWriteBlock = @'
+            try {
+                WindowsFileAttributes attrs = WindowsFileAttributes.get(file, true);
+                if (!attrs.isDirectory() && attrs.isReadOnly())
+                    throw new AccessDeniedException(
+                        file.getPathForExceptionMessage(), null,
+                        "DOS readonly attribute is set");
+            } catch (WindowsException exc) {
+                exc.rethrowAsIOException(file);
+            }
+
+            if (WindowsFileStore.create(file).isReadOnly()) {
+                throw new AccessDeniedException(
+                    file.getPathForExceptionMessage(), null, "Read-only file system");
+            }
+'@
+    $newProviderWriteBlock = @'
+            boolean isDirectory;
+            try {
+                WindowsFileAttributes attrs = WindowsFileAttributes.get(file, true);
+                isDirectory = attrs.isDirectory();
+                if (!isDirectory && attrs.isReadOnly())
+                    throw new AccessDeniedException(
+                        file.getPathForExceptionMessage(), null,
+                        "DOS readonly attribute is set");
+            } catch (WindowsException exc) {
+                exc.rethrowAsIOException(file);
+                return;
+            }
+
+            boolean readOnly;
+            try {
+                readOnly = WindowsFileStore.create(file).isReadOnly();
+            } catch (IOException fileStoreFailure) {
+                if (!isDirectory)
+                    throw fileStoreFailure;
+
+                Path writeProbe = Files.createTempFile(file, ".javauwp-write-probe-", ".tmp");
+                try {
+                    Files.delete(writeProbe);
+                } catch (IOException cleanupFailure) {
+                    cleanupFailure.addSuppressed(fileStoreFailure);
+                    throw cleanupFailure;
+                }
+                readOnly = false;
+            }
+
+            if (readOnly) {
+                throw new AccessDeniedException(
+                    file.getPathForExceptionMessage(), null, "Read-only file system");
+            }
+'@
+    if (-not $providerSource.Contains($oldProviderWriteBlock)) {
+        throw "WindowsFileSystemProvider.java write-access patch target not found for $JavaHome."
+    }
+    $providerSource = $providerSource.Replace($oldProviderWriteBlock, $newProviderWriteBlock)
+    $providerSourcePath = Join-Path $javaBasePatchSrcDir "sun\nio\fs\WindowsFileSystemProvider.java"
+    [System.IO.File]::WriteAllText($providerSourcePath, $providerSource)
+    $javaBasePatchSources += $providerSourcePath
+
+    if ($providerSource -notmatch "javauwp-write-probe-" -or
+        $providerSource -match "WindowsFileStore.create\(file\)\.isReadOnly\(\)\s*\)") {
+        throw "WindowsFileSystemProvider.java write-access patch did not apply cleanly."
+    }
 
     & $javacExe --patch-module "java.base=$javaBasePatchSrcDir" -d $javaBasePatchClassesDir $javaBasePatchSources
     if ($LASTEXITCODE -ne 0) { throw "Java base UWP filesystem patch compile failed" }
