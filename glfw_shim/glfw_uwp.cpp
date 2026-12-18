@@ -2059,6 +2059,14 @@ static void SendMouseRelayCursorSync(double x, double y) {
 static void SendMouseRelayWindowCursorSync(double x, double y) {
     MouseSupport_SendWindowCursorSync(x, y);
 }
+// GameInput reports a wheel detent either as 1 or as WHEEL_DELTA (120) units
+// depending on the device, so anything at or above a third of a detent is
+// treated as WHEEL_DELTA units and scaled down to detents.
+static double WheelDeltaToNotches(double raw) {
+    const double magnitude = raw < 0.0 ? -raw : raw;
+    return magnitude >= 40.0 ? raw / 120.0 : raw;
+}
+
 static void DispatchMouseDelta(double dx, double dy) {
     if (dx == 0.0 && dy == 0.0) return;
 
@@ -2508,7 +2516,10 @@ static void PollGameInputMouse() {
         DispatchMouseDelta(ClampInt64ToInt(dx), ClampInt64ToInt(dy));
     }
     if ((wheelX || wheelY) && g_scroll_cb && MouseCompanionActive()) {
-        g_scroll_cb((GLFWwindow*)&g_fake_window, (double)wheelX, (double)wheelY);
+        // GLFW scroll is expressed in detents; a raw WHEEL_DELTA tick of 120
+        // would scroll the game the whole way with a single notch.
+        g_scroll_cb((GLFWwindow*)&g_fake_window,
+            WheelDeltaToNotches((double)wheelX), WheelDeltaToNotches((double)wheelY));
     }
 
     if (g_gameinput_log_count < 32 && (dx || dy || wheelX || wheelY || state.buttons)) {
@@ -3040,6 +3051,59 @@ extern "C" __declspec(dllexport) int  glfwGetInputMode(GLFWwindow*, int m) {
     if (m == GLFW_RAW_MOUSE_MOTION) return g_raw_mouse_motion ? GLFW_TRUE : GLFW_FALSE;
     return 0;
 }
+// The console shell paints its own arrow on top of the app and it comes back
+// after every focus change. The shim draws the pointer it wants (see
+// bandit_cursor::Draw), so the shell arrow must stay off: in gameplay the mouse
+// is captured and nothing should be drawn, and in a menu the shim already owns
+// the pointer. Only when the menu has no managed pointer at all does the shell
+// arrow remain the one the player sees.
+static HRESULT SetShellPointerCursorVisible(bool visible) {
+    if (!AcquireCoreWindow()) return E_UNEXPECTED;
+    if (!visible) {
+        return g_coreWindow->put_PointerCursor(nullptr);
+    }
+    ComPtr<ICoreCursorFactory> factory;
+    HRESULT hr = GetActivationFactory(
+        HStringReference(RuntimeClass_Windows_UI_Core_CoreCursor).Get(),
+        factory.GetAddressOf());
+    if (FAILED(hr)) return hr;
+    ComPtr<ICoreCursor> cursor;
+    hr = factory->CreateCursor(CoreCursorType_Arrow, 0, cursor.GetAddressOf());
+    if (FAILED(hr)) return hr;
+    return g_coreWindow->put_PointerCursor(cursor.Get());
+}
+
+static bool ShellCursorMustStayHidden() {
+    if (g_cursorDisabled) return true;
+    return MouseCompanionActive() && CurrentCursorInputOwner() == CursorInputOwnerRelay;
+}
+
+static void ApplyShellCursorVisibility() {
+    if (!AcquireCoreWindow()) return;
+    const bool hide = ShellCursorMustStayHidden();
+    ComPtr<ICoreCursor> current;
+    if (FAILED(g_coreWindow->get_PointerCursor(current.GetAddressOf()))) return;
+    if (hide) {
+        if (!current) return;
+        const HRESULT hr = SetShellPointerCursorVisible(false);
+        if (FAILED(hr)) {
+            if (g_mouse_log_count < 8) {
+                ++g_mouse_log_count;
+                ShimLog("Hide shell cursor failed hr=0x%08X", hr);
+            }
+            return;
+        }
+        ShimLog("Shell cursor hidden mode=%d companion=%d owner=%ld",
+            g_cursorDisabled ? 1 : 0, MouseCompanionActive() ? 1 : 0,
+            (long)CurrentCursorInputOwner());
+        return;
+    }
+    if (current) return;
+    const HRESULT hr = SetShellPointerCursorVisible(true);
+    ShimLog("Shell cursor restored hr=0x%08X mode=%d companion=%d owner=%ld",
+        hr, g_cursorDisabled ? 1 : 0, MouseCompanionActive() ? 1 : 0,
+        (long)CurrentCursorInputOwner());
+}
 extern "C" __declspec(dllexport) void glfwSetInputMode(GLFWwindow*, int mode, int value) {
     if (mode == GLFW_RAW_MOUSE_MOTION) {
         g_raw_mouse_motion = (value != GLFW_FALSE);
@@ -3080,6 +3144,7 @@ extern "C" __declspec(dllexport) void glfwSetInputMode(GLFWwindow*, int mode, in
     }
     SendCursorOverlayState();
     ShimLog("Cursor mode %s", g_cursorDisabled ? "GAMEPLAY" : "MENU");
+    ApplyShellCursorVisibility();
     if (!AcquireCoreWindow()) return;
 
     if (g_cursorDisabled) {
@@ -3744,6 +3809,9 @@ extern "C" __declspec(dllexport) void glfwSwapBuffers(GLFWwindow*) {
         g_winsize_cb((GLFWwindow*)&g_fake_window, g_window_width, g_window_height);
         if (g_fbsize_cb) g_fbsize_cb((GLFWwindow*)&g_fake_window, g_framebuffer_width, g_framebuffer_height);
     }
+    // Re-applied every frame: the shell puts its arrow back on focus changes and
+    // that stray arrow over the game is exactly the "Xbox cursor" players see.
+    ApplyShellCursorVisibility();
     if (MouseCompanionActive() &&
         g_cursorMode == GLFW_CURSOR_NORMAL &&
         CurrentCursorInputOwner() == CursorInputOwnerRelay) {

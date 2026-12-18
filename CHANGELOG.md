@@ -4,6 +4,14 @@ Notable changes to Bandit Launcher. Nightly packages are numbered by build revis
 
 ## 2026-12-18
 
+### Fixed
+
+**Only the launcher cursor is left, in game too.** The console shell paints its own arrow over the app and puts it back on every focus change, so a small white pointer showed up next to the launcher one and, now and then, over the game while the mouse was captured. `ICoreWindow::put_PointerCursor(nullptr)` is now applied in `App::SetWindow`, on every activation and while the window becomes visible again, and the GLFW shim re-applies it every frame: hidden while the game holds the cursor, hidden in menus where the shim draws its own pointer, and restored only when nothing else would draw one. The only place where the console arrow comes back is under the on-screen keyboard, which is a system overlay the launcher cannot draw over.
+
+**The mouse wheel scrolls, it no longer jumps to the end of the menu.** One wheel detent reaches the app as `WHEEL_DELTA` (`120`), the menus read that number as 120 notches and applied all of them in the same frame with a `* 3` row multiplier, so one flick landed on the last row. Wheel values are now normalised to detents once, in `MouseMailbox` (so the launcher and the game speak the same unit), and every menu takes at most two notches per frame with the remainder carried to the next one instead of being flushed at once.
+
+**The cursor updates at the frame rate instead of about 40 times a second.** Each launcher screen slept a fixed 16 ms *after* `Present(1, 0)` had already waited for the next vblank, which both added a frame of latency and pulled the loop below 60 fps. The screens now sleep only the remainder of an 11 ms interval, so the swap chain paces them and every presented frame carries a fresher mouse sample.
+
 ### Added
 
 **Optional Microsoft-Edge identity for hardware mouse.** The Xbox shell only hands a physical pointer to apps it allows, and Microsoft Edge is one of them. `build.ps1 -EdgeIdentity` now produces a second package with `Identity Name="Microsoft.MicrosoftEdge"` and the matching Publisher, signed by `signing/EdgeSpoof-DevMode.pfx`, whose subject is that same publisher string. The package family name comes out as `Microsoft.MicrosoftEdge_8wekyb3d8bbwe`, which is what the experiment is about. It is a *separate app*: it never updates `BanditVault.Launcher` and never sees its LocalState, the two certificates are different, and CI publishes it as `BanditLauncher-EdgeSpoof.appx` next to the normal package. See [docs/XBOX-MOUSE.md](docs/XBOX-MOUSE.md) — including the part that says nobody has documented that the allowlist is keyed on the family name.

@@ -2423,6 +2423,9 @@ void ShowModsPage(
         const int count = static_cast<int>(state.modsCards.size());
 
         const bool oskVisible = ModsOnScreenKeyboardVisible();
+        // The keyboard is a system overlay: with the console arrow hidden the
+        // mouse pointer would be invisible over it, so bring it back while it is up.
+        SetShellPointerCursorHidden(!oskVisible);
         const bool oskFocusRemoved = g_modsEditFocusRemoved.exchange(false);
         const bool submitRequested = g_modsSearchSubmit.exchange(false);
         if (state.modsFocus == 1 && state.modsSearchEditing &&
@@ -2459,7 +2462,7 @@ void ShowModsPage(
             upWasDown = upDown; downWasDown = downDown; leftWasDown = leftDown;
             rightWasDown = rightDown; selectWasDown = selectDown; enterWasDown = enterDown;
             backWasDown = backDown; pageUpWasDown = pageUpDown; pageDownWasDown = pageDownDown; xWasDown = xDown; yWasDown = yDown;
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            LauncherUiFramePause();
             continue;
         }
 
@@ -2470,7 +2473,7 @@ void ShowModsPage(
             upWasDown = upDown; downWasDown = downDown; leftWasDown = leftDown;
             rightWasDown = rightDown; selectWasDown = selectDown; enterWasDown = enterDown;
             backWasDown = backDown; pageUpWasDown = pageUpDown; pageDownWasDown = pageDownDown; xWasDown = xDown; yWasDown = yDown;
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            LauncherUiFramePause();
             continue;
         }
         if (g_installResultReady.exchange(false)) {
@@ -2485,7 +2488,7 @@ void ShowModsPage(
         }
 
         bool clickActivate = false;
-        float wheelDelta = 0.0f;
+        int wheelNotches = 0;
         state.modsHoverTab = -1;
         state.modsHoverSource = -1;
         {
@@ -2501,7 +2504,9 @@ void ShowModsPage(
                     (mx - lastMouseX > 0.5f || lastMouseX - mx > 0.5f ||
                      my - lastMouseY > 0.5f || lastMouseY - my > 0.5f);
                 const bool clicked = launcherMouse.TakeClick();
-                wheelDelta = launcherMouse.TakeWheel();
+                // At most a couple of notches per frame so a spin scrolls the list
+                // instead of throwing it to the last row.
+                wheelNotches = launcherMouse.TakeWheelNotches(2);
                 lastMouseX = mx;
                 lastMouseY = my;
                 const bool apply = moved || clicked;
@@ -2728,21 +2733,18 @@ void ShowModsPage(
                     state.status = TrFormat(L"Play will use {0}", { state.modsProfileName });
                 }
             }
-            if (wheelDelta != 0.0f && pmTotal > 0) {
-                const int wheelNotches = static_cast<int>(wheelDelta > 0.0f ? (wheelDelta + 0.5f) : (wheelDelta - 0.5f));
-                if (wheelNotches != 0) {
-                    const int profileTotalRows = (pmTotal + 1) / 2;
-                    const int maxProfileScroll = (std::max)(0, profileTotalRows - pmRows);
-                    int nextScroll = state.modsProfileScroll - wheelNotches;
-                    if (nextScroll < 0) nextScroll = 0;
-                    if (nextScroll > maxProfileScroll) nextScroll = maxProfileScroll;
-                    state.modsProfileScroll = nextScroll;
-                }
+            if (wheelNotches != 0 && pmTotal > 0) {
+                const int profileTotalRows = (pmTotal + 1) / 2;
+                const int maxProfileScroll = (std::max)(0, profileTotalRows - pmRows);
+                int nextScroll = state.modsProfileScroll - wheelNotches;
+                if (nextScroll < 0) nextScroll = 0;
+                if (nextScroll > maxProfileScroll) nextScroll = maxProfileScroll;
+                state.modsProfileScroll = nextScroll;
             }
             upWasDown = upDown; downWasDown = downDown; leftWasDown = leftDown;
             rightWasDown = rightDown; selectWasDown = selectDown; enterWasDown = enterDown;
             backWasDown = backDown; pageUpWasDown = pageUpDown; pageDownWasDown = pageDownDown; xWasDown = xDown; yWasDown = yDown;
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            LauncherUiFramePause();
             continue;
         }
 
@@ -2777,42 +2779,35 @@ void ShowModsPage(
             } else if (pageUpDown && !pageUpWasDown) {
                 state.modsDetailScroll = (std::max)(0, state.modsDetailScroll - 8);
             }
-            if (wheelDelta != 0.0f) {
-                const int wheelNotches = static_cast<int>(wheelDelta > 0.0f ? (wheelDelta + 0.5f) : (wheelDelta - 0.5f));
-                if (wheelNotches > 0) {
-                    state.modsDetailScroll = (std::max)(0, state.modsDetailScroll - wheelNotches * 2);
-                } else if (wheelNotches < 0) {
-                    state.modsDetailScroll = (std::min)(g_detailMaxScroll.load(), state.modsDetailScroll + (-wheelNotches) * 2);
-                }
+            if (wheelNotches > 0) {
+                state.modsDetailScroll = (std::max)(0, state.modsDetailScroll - wheelNotches * 2);
+            } else if (wheelNotches < 0) {
+                state.modsDetailScroll = (std::min)(g_detailMaxScroll.load(), state.modsDetailScroll + (-wheelNotches) * 2);
             }
             upWasDown = upDown; downWasDown = downDown; leftWasDown = leftDown;
             rightWasDown = rightDown; selectWasDown = selectDown; enterWasDown = enterDown;
             backWasDown = backDown; pageUpWasDown = pageUpDown; pageDownWasDown = pageDownDown; xWasDown = xDown; yWasDown = yDown;
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            LauncherUiFramePause();
             continue;
         }
 
-        if (wheelDelta != 0.0f && state.modsTargetOpen) {
-            const int wheelNotches = static_cast<int>(wheelDelta > 0.0f ? (wheelDelta + 0.5f) : (wheelDelta - 0.5f));
+        if (wheelNotches != 0 && state.modsTargetOpen) {
             const int total = static_cast<int>(state.modsTargets.size());
             const int visible = (std::min)(total, kModsTargetRowsVisible);
             state.modsTargetScroll = (std::clamp)(state.modsTargetScroll - wheelNotches, 0, total - visible);
-            wheelDelta = 0.0f;
+            wheelNotches = 0;
         }
 
-        if (wheelDelta != 0.0f && count > 0) {
-            const int wheelNotches = static_cast<int>(wheelDelta > 0.0f ? (wheelDelta + 0.5f) : (wheelDelta - 0.5f));
-            if (wheelNotches != 0) {
-                const int rowsVisible = (std::max)(1, g_modsRowsVisible.load());
-                const int totalRows = (count + 1) / 2;
-                const int maxScrollRow = (std::max)(0, totalRows - rowsVisible);
-                int nextScroll = state.modsScrollRow - wheelNotches;
-                if (nextScroll < 0) nextScroll = 0;
-                if (nextScroll > maxScrollRow) nextScroll = maxScrollRow;
-                state.modsScrollRow = nextScroll;
-                if (wheelNotches < 0 && state.modsScrollRow >= maxScrollRow) {
-                    loadMore();
-                }
+        if (wheelNotches != 0 && count > 0) {
+            const int rowsVisible = (std::max)(1, g_modsRowsVisible.load());
+            const int totalRows = (count + 1) / 2;
+            const int maxScrollRow = (std::max)(0, totalRows - rowsVisible);
+            int nextScroll = state.modsScrollRow - wheelNotches;
+            if (nextScroll < 0) nextScroll = 0;
+            if (nextScroll > maxScrollRow) nextScroll = maxScrollRow;
+            state.modsScrollRow = nextScroll;
+            if (wheelNotches < 0 && state.modsScrollRow >= maxScrollRow) {
+                loadMore();
             }
         }
 
@@ -3039,6 +3034,6 @@ void ShowModsPage(
         pageUpWasDown = pageUpDown;
         pageDownWasDown = pageDownDown;
         xWasDown = xDown; yWasDown = yDown;
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        LauncherUiFramePause();
     }
 }

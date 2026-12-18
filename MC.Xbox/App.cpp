@@ -202,6 +202,57 @@ static void RequestMicrophoneAccess() {
 }
 
 
+// The launcher paints its own cursor (AuthScreenRenderer::SetCursor). The console
+// shell also paints an arrow of its own and brings it back after focus changes,
+// which is the "Xbox cursor" that kept showing up next to the launcher one. Drop
+// the shell arrow and re-assert it whenever the window is activated again.
+static void HideShellPointerCursor(ICoreWindow* window) {
+    if (!window) return;
+    static bool loggedHidden = false;
+    static bool loggedFailure = false;
+    ComPtr<ICoreCursor> current;
+    if (FAILED(window->get_PointerCursor(current.GetAddressOf()))) return;
+    if (!current) {
+        loggedHidden = true;
+        return;
+    }
+    const HRESULT hr = window->put_PointerCursor(nullptr);
+    if (FAILED(hr)) {
+        if (!loggedFailure) {
+            loggedFailure = true;
+            WriteLogF(L"HideShellPointerCursor failed hr=0x%08X", static_cast<unsigned>(hr));
+        }
+        return;
+    }
+    if (!loggedHidden) {
+        loggedHidden = true;
+        WriteLog(L"Shell pointer cursor hidden; launcher draws its own");
+    }
+}
+
+void SetShellPointerCursorHidden(bool hidden) {
+    if (hidden) {
+        HideShellPointerCursor(g_authWindow.Get());
+        return;
+    }
+    ICoreWindow* window = g_authWindow.Get();
+    if (!window) return;
+    ComPtr<ICoreCursor> current;
+    if (FAILED(window->get_PointerCursor(current.GetAddressOf())) || current) return;
+    ComPtr<ICoreCursorFactory> factory;
+    HRESULT hr = GetActivationFactory(
+        HStringReference(RuntimeClass_Windows_UI_Core_CoreCursor).Get(),
+        factory.GetAddressOf());
+    if (FAILED(hr)) return;
+    ComPtr<ICoreCursor> cursor;
+    hr = factory->CreateCursor(CoreCursorType_Arrow, 0, cursor.GetAddressOf());
+    if (FAILED(hr)) return;
+    hr = window->put_PointerCursor(cursor.Get());
+    if (FAILED(hr)) {
+        WriteLogF(L"SetShellPointerCursorHidden(restore) failed hr=0x%08X", static_cast<unsigned>(hr));
+    }
+}
+
 static void RegisterCoreWindowLifecycleHandlers(ICoreWindow* window) {
     if (!window || g_coreWindowLifecycleHooksInstalled) return;
 
@@ -226,6 +277,11 @@ static void RegisterCoreWindowLifecycleHandlers(ICoreWindow* window) {
             if (oldVisible != (visible ? true : false)) {
                 MarkCoreWindowInputStateChanged();
             }
+            // The shell re-shows its arrow when the window becomes visible again.
+            // Once the game runs the shim owns that decision, so only do it here.
+            if (visible && !g_minecraftRunning.load()) {
+                HideShellPointerCursor(g_authWindow.Get());
+            }
             WriteLogF(L"CoreWindow VisibilityChanged visible=%d minecraftRunning=%d",
                 visible ? 1 : 0,
                 g_minecraftRunning.load() ? 1 : 0);
@@ -247,6 +303,9 @@ static void RegisterCoreWindowLifecycleHandlers(ICoreWindow* window) {
             const bool oldActive = g_coreWindowActivatedForInput.exchange(active);
             if (oldActive != active) {
                 MarkCoreWindowInputStateChanged();
+            }
+            if (active) {
+                HideShellPointerCursor(g_authWindow.Get());
             }
             WriteLogF(L"CoreWindow Activated state=%d active=%d minecraftRunning=%d",
                 static_cast<int>(state),
@@ -410,6 +469,7 @@ public:
     HRESULT STDMETHODCALLTYPE SetWindow(ICoreWindow* window) override {
         g_setWindowCalled = true;
         g_authWindow = window;
+        HideShellPointerCursor(window);
         if (g_logDir.empty()) {
             std::wstring localDir = GetLocalStateDir();
             if (localDir.empty()) localDir = GetExecutableDir();

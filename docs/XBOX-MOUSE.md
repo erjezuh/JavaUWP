@@ -124,3 +124,33 @@ controller navigation, the pad-as-mouse relay and keyboard input.
 The honest fallback is the one already in the launcher: the relay, the pad as
 mouse, and the keyboard. See [ARCHITECTURE.md](ARCHITECTURE.md) and the mouse
 section of [BUILDING.md](BUILDING.md).
+
+## The console arrow and the launcher cursor
+
+There are two pointers on screen on a console: the one the app draws and the one
+the shell draws on top of it. The launcher draws its own (it is the only way to
+have a pointer that lines up with the UI scaling), so the shell arrow is switched
+off with `ICoreWindow::put_PointerCursor(nullptr)`:
+
+- `App::SetWindow`, every `Activated`, and every `VisibilityChanged` to visible
+  apply it while the launcher owns the screen, because the shell restores its own
+  arrow after focus changes. That is the stray white pointer that used to appear
+  next to the launcher cursor.
+- The GLFW shim re-applies it on every `glfwSwapBuffers`, plus on every
+  `glfwSetInputMode(GLFW_CURSOR, ...)`. While the game holds the cursor
+  (`GLFW_CURSOR_DISABLED`) nothing is drawn at all; in a menu the shim draws its
+  own pointer, so the shell one stays off as well.
+- The one exception is the on-screen keyboard. It is a system overlay the
+  launcher cannot draw into, so while it is up the arrow is restored and the
+  mouse stays visible over it.
+
+## The wheel
+
+Wheel values reach the app in two different units: physical devices and
+Win32/WinRT pointer messages report a detent as `WHEEL_DELTA` (`120`), while some
+relay paths already send a count of detents. `MouseMailbox::NormaliseWheel` scales
+anything at or above `40` down to detents, so `MouseSupportFrame::wheel` is always
+"one detent == 1.0" no matter which path fed it — that includes the in-game scroll
+callback. The menus then take at most two notches per frame
+(`LauncherMouse::TakeWheelNotches`) and carry the rest, instead of applying every
+accumulated notch in one frame.

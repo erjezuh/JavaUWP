@@ -591,8 +591,8 @@ MOUSE_SUPPORT_API int MouseSupport_PollFrame(MouseSupportFrame* out) {
             DiagLog("STALL-RESUME gap=%.1fms appliedAgeOldest=%.1fms emitted=(%.2f,%.2f) pending=(%.2f,%.2f) fresh=%d droppedStale=%d droppedMotion=(%.1f,%.1f) ring=%d clamp=%d bucket=%s",
                 gapMs, ageMs, r.dx, r.dy, r.pendingX, r.pendingY, r.freshSamples, r.droppedSamples, r.droppedDx, r.droppedDy, r.ringDepthAtConsume, r.clamped ? 1 : 0, GapBucket(gapMs));
         } else {
-            DiagLog("consume gap=%.1fms applied=(%.2f,%.2f) pending=(%.2f,%.2f) ageOldest=%.1fms fresh=%d droppedStale=%d droppedMotion=(%.1f,%.1f) ring=%d clamp=%d bucket=%s",
-                gapMs, r.dx, r.dy, r.pendingX, r.pendingY, ageMs, r.freshSamples, r.droppedSamples, r.droppedDx, r.droppedDy, r.ringDepthAtConsume, r.clamped ? 1 : 0, GapBucket(gapMs));
+            DiagLog("consume gap=%.1fms applied=(%.2f,%.2f) wheel=%.2f pending=(%.2f,%.2f) ageOldest=%.1fms fresh=%d droppedStale=%d droppedMotion=(%.1f,%.1f) ring=%d clamp=%d bucket=%s",
+                gapMs, r.dx, r.dy, r.wheel, r.pendingX, r.pendingY, ageMs, r.freshSamples, r.droppedSamples, r.droppedDx, r.droppedDy, r.ringDepthAtConsume, r.clamped ? 1 : 0, GapBucket(gapMs));
         }
     }
     g_lastConsumeMicros = now;

@@ -9,6 +9,9 @@ typedef int (*PollFrameFn)(MouseSupportFrame*);
 typedef unsigned int (*LastActivityFn)(void);
 typedef void (*SetHostStateFn)(const MouseSupportHostState*);
 constexpr unsigned int kLauncherMouseTimeoutMs = 3000;
+// A leftover of more than a few notches after a spin is thrown away instead of
+// being queued, so the list never keeps gliding after the wheel stopped.
+constexpr float kMaxWheelResidual = 6.0f;
 constexpr int kCursorModeNormal = 0x00034001;
 constexpr float kProtocolWidth = 1920.0f;
 constexpr float kProtocolHeight = 1080.0f;
@@ -69,6 +72,7 @@ void LauncherMouse::Update(float renderWidth, float renderHeight) {
         clickLatched_ = false;
         prevLeftDown_ = false;
         wheel_ = 0.0f;
+        wheelResidual_ = 0.0f;
         return;
     }
 
@@ -98,6 +102,7 @@ void LauncherMouse::Update(float renderWidth, float renderHeight) {
         if (x_ > renderWidth) x_ = renderWidth;
         if (y_ > renderHeight) y_ = renderHeight;
 
+        // frame.wheel already arrives in detents, fractional included
         wheel_ += static_cast<float>(frame.wheel);
 
         // The mailbox only reports edges for changes, so every press event here
@@ -128,5 +133,24 @@ bool LauncherMouse::TakeClick() {
 float LauncherMouse::TakeWheel() {
     float value = wheel_;
     wheel_ = 0.0f;
+    wheelResidual_ = 0.0f;
     return value;
+}
+
+int LauncherMouse::TakeWheelNotches(int maxPerFrame) {
+    const float pending = wheel_ + wheelResidual_;
+    wheel_ = 0.0f;
+    wheelResidual_ = 0.0f;
+    if (maxPerFrame < 1) maxPerFrame = 1;
+
+    const float magnitude = pending < 0.0f ? -pending : pending;
+    int notches = (int)magnitude;
+    if (notches > maxPerFrame) notches = maxPerFrame;
+    if (pending < 0.0f) notches = -notches;
+
+    float residual = pending - (float)notches;
+    if (residual > kMaxWheelResidual) residual = kMaxWheelResidual;
+    if (residual < -kMaxWheelResidual) residual = -kMaxWheelResidual;
+    wheelResidual_ = residual;
+    return notches;
 }

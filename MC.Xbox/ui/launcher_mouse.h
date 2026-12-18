@@ -13,6 +13,9 @@ public:
     void Update(float renderWidth, float renderHeight);
     bool TakeClick();
     float TakeWheel();
+    // Wheel as whole notches, capped per frame. A fast spin used to hand the
+    // menu every accumulated notch at once and the list jumped to the end.
+    int TakeWheelNotches(int maxPerFrame = 2);
 
 private:
     void PushHostState(float renderWidth, float renderHeight);
@@ -29,9 +32,16 @@ private:
     bool prevLeftDown_ = false;
     bool clickLatched_ = false;
     float wheel_ = 0.0f;
+    float wheelResidual_ = 0.0f;
 };
 
 LauncherMouse& LauncherMouseInstance();
+
+// Frame pacing shared by the launcher screens. Present() already blocks until
+// the next vblank, so the old fixed 16ms sleep was added on top of it and the
+// pointer only refreshed at roughly 40Hz. This sleeps the remainder of a short
+// target interval instead, so every presented frame carries a fresh sample.
+void LauncherUiFramePause();
 
 namespace launchhit {
 constexpr int kNone = -1;

@@ -75,8 +75,19 @@ public:
         stallThresholdMicros_ = micros < 0 ? 0 : micros;
     }
 
+    // Windows devices report one wheel detent as WHEEL_DELTA (120), while some
+    // relays already send detents. Normalising here means every consumer
+    // (launcher menus, in-game scroll) speaks the same unit: one detent == 1.0.
+    // A whole detent used to arrive as 120 notches, and every menu applied all
+    // of them in a single frame, which is why one flick jumped to the end.
+    static double NormaliseWheel(double raw) {
+        if (raw == 0.0) return 0.0;
+        const double magnitude = raw < 0.0 ? -raw : raw;
+        return magnitude >= kWheelDeltaThreshold ? raw / kWheelDelta : raw;
+    }
+
     void submitRelative(long long tMicros, double dx, double dy, double wheel) {
-        pushSample(tMicros, dx, dy, wheel);
+        pushSample(tMicros, dx, dy, NormaliseWheel(wheel));
         lastSubmitMicros_ = tMicros;
         ++recvCount_;
     }
@@ -90,8 +101,9 @@ public:
         for (int i = 0; i < count_; ++i) absoluteWheel_ += ring_[(head_ + i) % kCap].wheel;
         head_ = 0;
         count_ = 0;
-        if (wheel != 0.0) {
-            pushSample(tMicros, 0.0, 0.0, wheel);
+        const double notches = NormaliseWheel(wheel);
+        if (notches != 0.0) {
+            pushSample(tMicros, 0.0, 0.0, notches);
         }
         ++recvCount_;
     }
@@ -243,6 +255,10 @@ public:
 private:
     static const int kCap = 256;
     static constexpr double kSettleEpsilon = 0.01;
+    // WHEEL_DELTA and the magnitude below which a raw value is treated as an
+    // already-counted detent instead of a 120-unit WHEEL_DELTA tick.
+    static constexpr double kWheelDelta = 120.0;
+    static constexpr double kWheelDeltaThreshold = 40.0;
 
     struct Sample {
         long long tMicros;

@@ -21,6 +21,11 @@ enum class MainMenuAction {
 };
 
 bool CoreWindowAcceptsInput();
+
+// The launcher draws its own pointer, so the console arrow is kept hidden. It is
+// brought back only while another surface (the on-screen keyboard) needs a
+// system pointer on top of the launcher.
+void SetShellPointerCursorHidden(bool hidden);
 bool AnyVirtualKeyDown(
     ABI::Windows::UI::Core::ICoreWindow* window,
     std::initializer_list<ABI::Windows::System::VirtualKey> keys);

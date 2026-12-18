@@ -83,6 +83,22 @@ LauncherMouse& LauncherMouseInstance() {
     return instance;
 }
 
+void LauncherUiFramePause() {
+    using clock = std::chrono::steady_clock;
+    // 11ms target: the swap chain already paces the frame at the panel rate, so
+    // this only stops a loop that is running ahead from spinning the CPU. The
+    // old fixed 16ms sleep was added on top of Present() and the pointer only
+    // refreshed about 40 times a second.
+    constexpr auto kTargetInterval = std::chrono::milliseconds(11);
+    static clock::time_point last = clock::now();
+    const clock::time_point now = clock::now();
+    const auto elapsed = now - last;
+    last = now;
+    if (elapsed < kTargetInterval) {
+        std::this_thread::sleep_for(kTargetInterval - elapsed);
+    }
+}
+
 void RenderAuth(AuthScreenRenderer* renderer, const AuthUiState& state) {
     ProcessAuthUiEvents();
     if (renderer) {
@@ -208,7 +224,7 @@ static void ShowRemoteFilesPage(ICoreWindow* window, AuthScreenRenderer* rendere
         }
 
         backWasDown = backDown;
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        LauncherUiFramePause();
     }
 }
 
@@ -222,7 +238,7 @@ static void WaitForMenuKeysReleased(ICoreWindow* window, AuthScreenRenderer* ren
         ABI::Windows::System::VirtualKey_GamepadB
     })) {
         RenderAuth(renderer, state);
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        LauncherUiFramePause();
     }
 }
 
@@ -392,7 +408,7 @@ static void ShowCrashScreen(ICoreWindow* window, AuthScreenRenderer* renderer, A
             downWas = downDown;
             selectWas = selectDown;
             backWas = backDown;
-            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            LauncherUiFramePause();
             continue;
         }
 
@@ -433,7 +449,7 @@ static void ShowCrashScreen(ICoreWindow* window, AuthScreenRenderer* renderer, A
         downWas = downDown;
         selectWas = selectDown;
         backWas = backDown;
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        LauncherUiFramePause();
     }
 
     telemetry::ClearLastCrash();
@@ -556,9 +572,10 @@ static void ShowChangelogScreen(
         scrollDirWas = scrollDir;
 
         if (mouse.Visible()) {
-            const float wheel = mouse.TakeWheel();
-            if (wheel != 0.0f) {
-                const int notches = static_cast<int>(wheel > 0.0f ? (wheel + 0.5f) : (wheel - 0.5f));
+            // A couple of notches per frame at most: a fast spin used to hand the
+            // whole accumulated delta over and the changelog jumped to the end.
+            const int notches = mouse.TakeWheelNotches(2);
+            if (notches != 0) {
                 state.changelogScroll = (std::clamp)(
                     state.changelogScroll - notches * 3, 0, g_changelogMaxScroll.load());
             }
@@ -583,7 +600,7 @@ static void ShowChangelogScreen(
         rightWas = rightDown;
         selectWas = selectDown;
         backWas = backDown;
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        LauncherUiFramePause();
     }
 
     WaitForMenuKeysReleased(window, renderer, state);
@@ -741,7 +758,7 @@ static void ShowSettingsPage(ICoreWindow* window, AuthScreenRenderer* renderer, 
         downWas = downDown;
         selectWas = selectDown;
         backWas = backDown;
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        LauncherUiFramePause();
     }
 
     state.showSettings = false;
@@ -893,7 +910,7 @@ MainMenuAction ShowMainMenu(ICoreWindow* window, const LaunchAuthConfig& authCon
         upWasDown = upDown;
         downWasDown = downDown;
         selectWasDown = selectDown;
-        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        LauncherUiFramePause();
     }
 }
 
