@@ -1,0 +1,157 @@
+name: Verify APPX build
+
+# Builds the package from the branch that is pushed and publishes it as a
+# workflow artifact only. It never moves a release tag, so it is safe to run on a
+# work branch to prove that a package installs before it reaches nightly/stable.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "arena/**"
+    paths:
+      - ".github/workflows/appx-verify.yml"
+      - "MC.Xbox/**"
+      - "glfw_shim/**"
+      - "mouse_support/**"
+      - "patch/**"
+      - "scripts/**"
+      - "config/**"
+      - "log_configs/**"
+      - "mesa-runtime/**"
+      - "compat_mod/**"
+      - "controller_mod/**"
+      - "signing/**"
+      - "build.ps1"
+      - "xbox_security.properties"
+
+concurrency:
+  group: appx-verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and verify APPX
+    runs-on: windows-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: "17"
+
+      - name: Export JDK 17 path
+        shell: powershell
+        run: |
+          "JDK17_HOME=$env:JAVA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JAVA17_HOME=$env:JAVA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: "21"
+
+      - name: Export JDK 21 path
+        shell: powershell
+        run: |
+          "JDK21_HOME=$env:JAVA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JAVA21_HOME=$env:JAVA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: microsoft
+          java-version: "25"
+
+      - name: Prepare APPX signing certificate
+        shell: powershell
+        env:
+          APPX_CERT_PFX_BASE64: ${{ secrets.APPX_CERT_PFX_BASE64 }}
+          APPX_CERT_PASSWORD_IN: ${{ secrets.APPX_CERT_PASSWORD }}
+        run: |
+          if ($env:APPX_CERT_PASSWORD_IN) {
+            "APPX_CERT_PASSWORD=$env:APPX_CERT_PASSWORD_IN" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "appx-signing.pfx"
+          if ($env:APPX_CERT_PFX_BASE64) {
+            $bytes = [Convert]::FromBase64String(($env:APPX_CERT_PFX_BASE64 -replace '\s', ''))
+            [System.IO.File]::WriteAllBytes($pfx, $bytes)
+            "APPX_CERT_PFX_PATH=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Signing with the PFX from the APPX_CERT_PFX_BASE64 secret"
+          } else {
+            Write-Warning "APPX_CERT_PFX_BASE64 is not set. Signing with signing/BanditVault-DevMode.pfx so the publisher and key stay stable across builds."
+          }
+
+      - name: Resolve package version
+        shell: powershell
+        run: |
+          [xml]$manifest = Get-Content MC.Xbox\Package.appxmanifest
+          $parts = ([string]$manifest.Package.Identity.Version) -split '\.'
+          if ($parts.Count -ne 4) { throw "Package.appxmanifest Identity Version must have four numeric fields." }
+          $revision = [int]$env:GITHUB_RUN_NUMBER
+          if ($revision -lt 1) { $revision = 1 }
+          if ($revision -gt 65535) { $revision = 65535 }
+          $version = "$($parts[0]).$($parts[1]).$($parts[2]).$revision"
+          "APPX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "APPX_FILE=BanditLauncher_$version.appx" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "APPX version: $version"
+
+      - name: Restore build and dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            staging/cache
+            staging/build
+          key: javauwp-${{ runner.os }}-${{ hashFiles('config/**', 'scripts/**', 'MC.Xbox/**', 'glfw_shim/**', 'compat_mod/**', 'controller_mod/**', 'mouse_support/**', 'patch/**', 'mesa-runtime/**', 'build.ps1') }}
+          restore-keys: |
+            javauwp-${{ runner.os }}-
+
+      - name: Prepare build cache
+        shell: powershell
+        run: .\\scripts\\setup.ps1
+
+      - name: Build APPX
+        shell: powershell
+        run: .\\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion $env:APPX_VERSION
+
+      - name: Validate APPX package
+        shell: powershell
+        run: |
+          .\\scripts\\validate-appx-package.ps1 `
+            -AppxPath "output\\$env:APPX_FILE" `
+            -CerPath "output\\BanditVault-DevMode.cer" `
+            -ExpectedName "BanditVault.Launcher" `
+            -ExpectedPublisher "CN=BanditVault" `
+            -ExpectedVersion $env:APPX_VERSION `
+            -ExpectedArchitecture x64
+
+      - name: Stage APPX, certificate and checksum
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "output\\$env:APPX_FILE" "dist\\BanditLauncher-verify.appx" -Force
+          Copy-Item "output\\BanditVault-DevMode.cer" "dist\\BanditVault-DevMode.cer" -Force
+          $hash = Get-FileHash "dist\\BanditLauncher-verify.appx" -Algorithm SHA256
+          "$($hash.Hash.ToLowerInvariant())  BanditLauncher-verify.appx" | Set-Content -Path "dist\\SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload verified APPX
+        uses: actions/upload-artifact@v6
+        with:
+          name: BanditLauncher-verify-${{ env.APPX_VERSION }}
+          path: |
+            dist/BanditLauncher-verify.appx
+            dist/BanditVault-DevMode.cer
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
