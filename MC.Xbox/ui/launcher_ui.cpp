@@ -787,9 +787,24 @@ MainMenuAction ShowMainMenu(ICoreWindow* window, const LaunchAuthConfig& authCon
     float previousMouseY = -1;
     WriteLog(L"Main menu opened");
     while (true) {
+        state.animation = static_cast<float>((GetTickCount64() % 100000) / 1000.0);
+        {
+            std::wstring newest;
+            state.updateAvailable = updates::NewerAvailable(newest);
+            updates::Offer offer;
+            if (updates::TakeOffer(offer)) {
+                ShowChangelogScreen(window, renderer, state, &offer);
+                continue;
+            }
+        }
+
+        // RenderAuth polls the mouse and rebuilds the menu hit rectangles.
+        // Consume the click only after that render so position, click and hit
+        // regions all belong to the same UI frame.
+        RenderAuth(renderer, state);
+
         LauncherMouse& mouse = LauncherMouseInstance();
-        mouse.Update(renderer->Width(), renderer->Height());
-        const bool mouseClicked = mouse.TakeClick();
+        const bool mouseClicked = mouse.Visible() && mouse.TakeClick();
         const bool mouseMoved = mouse.X() != previousMouseX || mouse.Y() != previousMouseY;
         previousMouseX = mouse.X();
         previousMouseY = mouse.Y();
@@ -807,18 +822,11 @@ MainMenuAction ShowMainMenu(ICoreWindow* window, const LaunchAuthConfig& authCon
                 selected = hovered;
             }
         }
-        state.selectedMenuIndex = selected;
-        state.animation = static_cast<float>((GetTickCount64() % 100000) / 1000.0);
-        {
-            std::wstring newest;
-            state.updateAvailable = updates::NewerAvailable(newest);
-            updates::Offer offer;
-            if (updates::TakeOffer(offer)) {
-                ShowChangelogScreen(window, renderer, state, &offer);
-                continue;
-            }
+        if (mouseClicked) {
+            WriteLogF(L"Main menu mouse click x=%.1f y=%.1f hovered=%d selected=%d menuItems=%d",
+                mouse.X(), mouse.Y(), hovered, selected, renderer->MainMenuItemCount());
         }
-        RenderAuth(renderer, state);
+        state.selectedMenuIndex = selected;
 
         const bool upDown = AnyVirtualKeyDown(window, {
             ABI::Windows::System::VirtualKey_Up,
