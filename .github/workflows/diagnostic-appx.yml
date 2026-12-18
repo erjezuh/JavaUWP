@@ -65,9 +65,15 @@ jobs:
           distribution: microsoft
           java-version: "25"
 
-      - name: Clean generated outputs
-        shell: powershell
-        run: .\\scripts\\clean.ps1 -Apply
+      - name: Restore build and dependency cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            staging/cache
+            staging/build
+          key: javauwp-${{ runner.os }}-${{ hashFiles('config/**', 'scripts/**', 'MC.Xbox/**', 'glfw_shim/**', 'compat_mod/**', 'controller_mod/**', 'mouse_support/**', 'patch/**', 'mesa-runtime/**', 'build.ps1') }}
+          restore-keys: |
+            javauwp-${{ runner.os }}-
 
       - name: Prepare build cache
         shell: powershell
