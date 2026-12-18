@@ -86,10 +86,42 @@ raw numbers for local runs.
 To compare a cache change with the previous behaviour, look at three numbers per
 run: the `Restore ...` cache steps, `Build APPX`, and the total job duration.
 
+## Measured effect
+
+`appx-verify` on `windows-latest`, same branch, same commit contents apart from
+one file that is not part of any cache key:
+
+| Run | Scenario | Job total | `Build APPX` | Cache restore |
+| --- | --- | --- | --- | --- |
+| [50382975830](https://github.com/erjezuh/JavaUWP/actions/runs/50382975830) | before this work, cold | 18m37s | 16m51s | 1s (miss) |
+| [50393540978](https://github.com/erjezuh/JavaUWP/actions/runs/50393540978) | after, cold (fills the caches) | 14m49s | 13m03s | 1s + 2s (miss) |
+| [50396030554](https://github.com/erjezuh/JavaUWP/actions/runs/50396030554) | after, warm: only `scripts/validate-appx-package.ps1` changed | **3m25s** | **1m24s** | 13s + 5s (hit) |
+
+An incremental run is 5.4x faster than before, and a cold run is 3m48s faster
+because the three packaged runtimes are now copied in parallel instead of one
+file at a time.
+
+Cache footprint for the new layout: 1516 MB (dependencies) + 45 MB (launcher) +
+5 MB (GLFW) + under 1 MB each for the mouse DLL, the Java patches and the compat
+mod.
+
+## Honest limits
+
+- The compiled-output caches are only as good as their keys. A change to
+  `scripts/common.ps1` (compiler flags) invalidates the launcher cache on
+  purpose, and the stamps would have forced the rebuild anyway.
+- `staging/package` and `output/` are never restored. Reusing the staged package
+  would risk shipping a file the current build no longer produces, which is
+  exactly the class of bug the `.cer` fix came from.
+- The three JDKs are still downloaded by `actions/setup-java` on every run
+  (about 40s). Their tool-cache path changes with the JDK patch version, so
+  caching them would also invalidate the launcher stamp whenever Microsoft ships
+  a new build.
+
 ## History
 
-| Date | Change | Effect |
-| --- | --- | --- |
-| 2026-12-18 | Replaced the single 4.2 GB `staging/cache`+`staging/build` cache with a dependency cache plus five per-component build caches | an unrelated edit no longer restores and discards 4.2 GB; the JRE copy and the native build are skipped when their inputs did not change |
-| 2026-12-18 | `MC.Xbox.exe` moved to `MC.Xbox/build_mcxbox.ps1`; Java patch stamps hash the builder function instead of all of `build.ps1` | packaging-only edits no longer trigger a native rebuild |
-| 2026-12-18 | JRE staging uses `robocopy /MT:8 /PURGE` and a signature stamp | the three packaged runtimes are copied in parallel, `jmods` is never copied, and an unchanged runtime is skipped |
+| Date | Change |
+| --- | --- |
+| 2026-12-18 | Replaced the single 4.2 GB `staging/cache`+`staging/build` cache with a dependency cache plus five per-component build caches, wired through `restore-build-outputs` / `save-build-outputs` so a failed validation does not discard a good compile |
+| 2026-12-18 | `MC.Xbox.exe` moved to `MC.Xbox/build_mcxbox.ps1`; Java patch stamps hash the builder function instead of all of `build.ps1` |
+| 2026-12-18 | JRE staging uses `robocopy /MT:8 /PURGE` and a signature stamp, so an unchanged runtime is skipped and `jmods` is never copied |
