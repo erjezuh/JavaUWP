@@ -1359,7 +1359,10 @@ Write-Host ("Signed appx with {0} (signature status: {1})" -f $signing.Subject, 
 
 # The console needs the public certificate to trust the package, so it always
 # ships next to the package instead of being re-created on the build machine.
-$appxCer = Join-Path $outDir ("BanditVault-DevMode.cer")
+# Derived from the package path itself: $outDir is reused as a loop variable by
+# the per-version compat mod build above, so it no longer points at the output
+# directory by the time packaging finishes.
+$appxCer = Join-Path (Split-Path -Parent $appx) "BanditVault-DevMode.cer"
 Export-AppxSigningCertificate -SigningContext $signing -CerPath $appxCer | Out-Null
 Write-Host "Exported signing certificate: $appxCer"
 if (-not (Test-Path $appx)) { throw "Appx package was not created" }
