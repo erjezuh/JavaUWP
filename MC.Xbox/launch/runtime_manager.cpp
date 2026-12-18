@@ -368,11 +368,23 @@ static std::string BytesToHex(const unsigned char* data, size_t length) {
     return out;
 }
 
+static std::wstring RuntimeIoPath(const std::wstring& path) {
+    // The Xbox package LocalState path plus some Maven artifact names can exceed
+    // MAX_PATH. Use the Win32 extended-length namespace for filesystem I/O.
+    if (path.rfind(L"\\\\?\\", 0) == 0) return path;
+    if (path.size() >= 3 && path[1] == L':' &&
+        (path[2] == L'\\\\' || path[2] == L'/')) {
+        return L"\\\\?\\" + path;
+    }
+    return path;
+}
+
 bool Sha1File(const std::wstring& path, std::string* outHex) {
     if (!outHex) return false;
 
+    const std::wstring ioPath = RuntimeIoPath(path);
     FILE* f = nullptr;
-    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
+    if (_wfopen_s(&f, ioPath.c_str(), L"rb") != 0 || !f) {
         return false;
     }
 
@@ -727,10 +739,24 @@ bool DownloadUrlToFileWithHeaders(
             return false;
         }
 
-        EnsureDirectoryTree(GetParentDir(destination));
+        const std::wstring parentDir = GetParentDir(destination);
+        if (!EnsureDirectoryTree(parentDir)) {
+            const DWORD directoryError = GetLastError();
+            WriteLogF(L"Could not create download directory %s err=%u pathLength=%zu",
+                parentDir.c_str(), directoryError, parentDir.size());
+            WinHttpCloseHandle(request);
+            WinHttpCloseHandle(connect);
+            WinHttpCloseHandle(session);
+            return false;
+        }
+
+        const std::wstring ioDestination = RuntimeIoPath(destination);
         FILE* out = nullptr;
-        if (_wfopen_s(&out, destination.c_str(), L"wb") != 0 || !out) {
-            WriteLogF(L"Could not open download output %s err=%u", destination.c_str(), GetLastError());
+        const errno_t openError = _wfopen_s(&out, ioDestination.c_str(), L"wb");
+        if (openError != 0 || !out) {
+            const DWORD winError = GetLastError();
+            WriteLogF(L"Could not open download output %s errno=%d winerr=%u pathLength=%zu",
+                destination.c_str(), static_cast<int>(openError), winError, destination.size());
             WinHttpCloseHandle(request);
             WinHttpCloseHandle(connect);
             WinHttpCloseHandle(session);
@@ -876,7 +902,7 @@ bool EnsureRuntimeDownloads(
             const auto& entry = entries[entryIndex];
             const std::wstring finalPath = JoinRuntimeRelativePath(runtimeRoot, entry.relativePath);
             const std::wstring tempPath = finalPath + L".download";
-            DeleteFileW(tempPath.c_str());
+            DeleteFileW(RuntimeIoPath(tempPath).c_str());
 
             if (entryIndex < 25 || entryIndex % 100 == 0) {
                 WriteLogF(L"Downloading [%zu/%zu] %s", entryIndex + 1, entries.size(), entry.relativePath.c_str());
@@ -900,7 +926,7 @@ bool EnsureRuntimeDownloads(
                     inProgressBytes[entryIndex] = 0;
                 }
 
-                DeleteFileW(tempPath.c_str());
+                DeleteFileW(RuntimeIoPath(tempPath).c_str());
                 if (attempt > 1) {
                     const DWORD delayMs = kDownloadRetryBaseDelayMs * static_cast<DWORD>(attempt - 1);
                     WriteLogF(L"Retrying download attempt=%d/%d delayMs=%u file=%s",
@@ -946,10 +972,20 @@ bool EnsureRuntimeDownloads(
                 break;
             }
 
-            EnsureDirectoryTree(GetParentDir(finalPath));
-            if (!MoveFileExW(tempPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                WriteLogF(L"MoveFileEx failed for %s err=%u", finalPath.c_str(), GetLastError());
-                DeleteFileW(tempPath.c_str());
+            if (!EnsureDirectoryTree(GetParentDir(finalPath))) {
+                WriteLogF(L"Could not create final library directory for %s err=%u",
+                    finalPath.c_str(), GetLastError());
+                DeleteFileW(RuntimeIoPath(tempPath).c_str());
+                std::lock_guard<std::mutex> lock(stateMutex);
+                failed = true;
+                failureStatus = Tr(L"Download install failed");
+                failureDetail = entry.relativePath;
+                break;
+            }
+            if (!MoveFileExW(RuntimeIoPath(tempPath).c_str(), RuntimeIoPath(finalPath).c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                WriteLogF(L"MoveFileEx failed for %s err=%u pathLength=%zu",
+                    finalPath.c_str(), GetLastError(), finalPath.size());
+                DeleteFileW(RuntimeIoPath(tempPath).c_str());
                 std::lock_guard<std::mutex> lock(stateMutex);
                 failed = true;
                 failureStatus = Tr(L"Download install failed");
