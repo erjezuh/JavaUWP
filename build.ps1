@@ -1,4 +1,4 @@
-# Diagnostic APPX workflow trigger: version 1.0.0.3
+# Diagnostic APPX workflow trigger: version 1.0.0.4
 # build.ps1 - Build and package MC Java UWP
 param(
     [string]$MesaRuntimeDir = $env:MESA_UWP_DIR,
