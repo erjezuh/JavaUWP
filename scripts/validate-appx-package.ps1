@@ -128,9 +128,13 @@ if (-not $SkipUnpack) {
         }
 
         # The build certificate's private key must never travel with the package.
-        $keyFiles = @(Get-ChildItem -LiteralPath $unpackRoot -Recurse -File -Include *.pfx, *.p12, *.snk, *.key -ErrorAction SilentlyContinue)
-        foreach ($keyFile in $keyFiles) { Write-Host "  key material $($keyFile.FullName)" }
-        Assert-Check ($keyFiles.Count -eq 0) "package contains no private key material"
+        # Filter on the extension instead of -Include: with -LiteralPath,
+        # PowerShell silently ignores -Include and would hand back every file.
+        $keyExtensions = @(".pfx", ".p12", ".snk", ".key")
+        $keyFiles = @(Get-ChildItem -LiteralPath $unpackRoot -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $keyExtensions -contains $_.Extension.ToLowerInvariant() })
+        $keyList = ($keyFiles | ForEach-Object { $_.FullName.Substring($unpackRoot.Length).TrimStart('\') }) -join ", "
+        Assert-Check ($keyFiles.Count -eq 0) ("package contains no private key material" + $(if ($keyList) { ": $keyList" } else { "" }))
 
         # The staged runtimes are copied in bulk, so check the launcher's own entry
         # points: a jre without bin\java.exe installs and then cannot start.

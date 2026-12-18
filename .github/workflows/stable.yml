@@ -131,6 +131,7 @@ jobs:
       # compat mod). The job cleans staging/build first, so without this the
       # nightly recompiles everything from scratch even when nothing changed.
       - name: Restore compiled build outputs
+        id: build-cache
         uses: ./.github/actions/restore-build-outputs
         with:
           cache-version: ${{ env.CACHE_VERSION }}
@@ -186,8 +187,24 @@ jobs:
           Write-Host "Stable APPX version: $version"
 
       - name: Build APPX
+        id: build
         shell: powershell
         run: .\build.ps1 -StrictTargets -SkipStopAppProcesses -ReleaseChannel stable -AppxVersion $env:APPX_VERSION
+
+      - name: Save compiled build outputs
+        if: ${{ always() && steps.build.outcome == 'success' }}
+        uses: ./.github/actions/save-build-outputs
+        with:
+          mcxbox-key: ${{ steps.build-cache.outputs.mcxbox-key }}
+          mcxbox-hit: ${{ steps.build-cache.outputs.mcxbox-hit }}
+          glfw-key: ${{ steps.build-cache.outputs.glfw-key }}
+          glfw-hit: ${{ steps.build-cache.outputs.glfw-hit }}
+          mouse-key: ${{ steps.build-cache.outputs.mouse-key }}
+          mouse-hit: ${{ steps.build-cache.outputs.mouse-hit }}
+          javapatches-key: ${{ steps.build-cache.outputs.javapatches-key }}
+          javapatches-hit: ${{ steps.build-cache.outputs.javapatches-hit }}
+          compatmod-key: ${{ steps.build-cache.outputs.compatmod-key }}
+          compatmod-hit: ${{ steps.build-cache.outputs.compatmod-hit }}
 
       - name: Validate APPX package
         shell: powershell

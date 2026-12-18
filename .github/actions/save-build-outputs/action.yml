@@ -1,0 +1,93 @@
+name: Save compiled build outputs
+description: >-
+  Saves whatever restore-build-outputs missed as a cache, using the primary keys
+  it computed. Run it after a successful build with "if: always()" so a later
+  failure (validation, upload) cannot throw the compile away. A component that
+  already had an exact cache hit is skipped.
+
+inputs:
+  mcxbox-key:
+    description: Primary key reported by restore-build-outputs.
+    required: false
+    default: ""
+  mcxbox-hit:
+    description: cache-hit reported by restore-build-outputs.
+    required: false
+    default: ""
+  glfw-key:
+    description: Primary key reported by restore-build-outputs.
+    required: false
+    default: ""
+  glfw-hit:
+    description: cache-hit reported by restore-build-outputs.
+    required: false
+    default: ""
+  mouse-key:
+    description: Primary key reported by restore-build-outputs.
+    required: false
+    default: ""
+  mouse-hit:
+    description: cache-hit reported by restore-build-outputs.
+    required: false
+    default: ""
+  javapatches-key:
+    description: Primary key reported by restore-build-outputs.
+    required: false
+    default: ""
+  javapatches-hit:
+    description: cache-hit reported by restore-build-outputs.
+    required: false
+    default: ""
+  compatmod-key:
+    description: Primary key reported by restore-build-outputs.
+    required: false
+    default: ""
+  compatmod-hit:
+    description: cache-hit reported by restore-build-outputs.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Save MC.Xbox.exe
+      if: ${{ always() && inputs.mcxbox-key != '' && inputs.mcxbox-hit != 'true' }}
+      uses: actions/cache/save@v5
+      with:
+        path: staging/build/MC.Xbox
+        key: ${{ inputs.mcxbox-key }}
+
+    - name: Save GLFW CoreWindow shim
+      if: ${{ always() && inputs.glfw-key != '' && inputs.glfw-hit != 'true' }}
+      uses: actions/cache/save@v5
+      with:
+        path: staging/build/glfw_shim
+        key: ${{ inputs.glfw-key }}
+
+    - name: Save mouse support DLL
+      if: ${{ always() && inputs.mouse-key != '' && inputs.mouse-hit != 'true' }}
+      uses: actions/cache/save@v5
+      with:
+        path: staging/build/mouse_support
+        key: ${{ inputs.mouse-key }}
+
+    - name: Save Java patch jars
+      if: ${{ always() && inputs.javapatches-key != '' && inputs.javapatches-hit != 'true' }}
+      uses: actions/cache/save@v5
+      with:
+        path: |
+          staging/build/*.jar
+          staging/build/*.stamp
+          staging/build/java_base_uwp_filesystem_patch_*
+          staging/build/java_zipfs_realpath_patch_*
+          staging/build/java_desktop_uwp_awt_patch_*
+          staging/build/securejarhandler_uwp_patch
+          staging/build/patch-tinyremapper
+        key: ${{ inputs.javapatches-key }}
+
+    - name: Save Xbox compatibility mod
+      if: ${{ always() && inputs.compatmod-key != '' && inputs.compatmod-hit != 'true' }}
+      uses: actions/cache/save@v5
+      with:
+        path: staging/build/compat_mod
+        key: ${{ inputs.compatmod-key }}
