@@ -373,7 +373,7 @@ static std::wstring RuntimeIoPath(const std::wstring& path) {
     // MAX_PATH. Use the Win32 extended-length namespace for filesystem I/O.
     if (path.rfind(L"\\\\?\\", 0) == 0) return path;
     if (path.size() >= 3 && path[1] == L':' &&
-        (path[2] == L'\\\\' || path[2] == L'/')) {
+        (path[2] == L'\\' || path[2] == L'/')) {
         return L"\\\\?\\" + path;
     }
     return path;
@@ -949,7 +949,7 @@ bool EnsureRuntimeDownloads(
             }
 
             if (!downloadedOk) {
-                DeleteFileW(tempPath.c_str());
+                DeleteFileW(RuntimeIoPath(tempPath).c_str());
                 std::lock_guard<std::mutex> lock(stateMutex);
                 failed = true;
                 failureStatus = Tr(L"Download failed after retries");
@@ -964,7 +964,7 @@ bool EnsureRuntimeDownloads(
                     entry.relativePath.c_str(),
                     a2w(entry.sha1.c_str()).c_str(),
                     a2w(actual.c_str()).c_str());
-                DeleteFileW(tempPath.c_str());
+                DeleteFileW(RuntimeIoPath(tempPath).c_str());
                 std::lock_guard<std::mutex> lock(stateMutex);
                 failed = true;
                 failureStatus = Tr(L"File verification failed");
