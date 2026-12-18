@@ -20,6 +20,10 @@ on:
       - "build.ps1"
       - "xbox_security.properties"
 
+concurrency:
+  group: javauwp-appx-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
