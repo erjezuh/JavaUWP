@@ -92,3 +92,10 @@ buildcmd.txt
 
 # shared xbox dev mode tooling config, machine-local
 xbox.json
+
+# Dev-mode signing identity. Committed on purpose: an Xbox only installs packages
+# signed by a certificate it already trusts, so regenerating this per build is
+# exactly what broke 0x80070005 installs. Rotate it deliberately (see
+# docs/SIGNING.md) or override it with APPX_CERT_PFX_BASE64 in CI.
+!/signing/BanditVault-DevMode.pfx
+!/signing/BanditVault-DevMode.cer

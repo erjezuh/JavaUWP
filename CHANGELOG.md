@@ -2,6 +2,20 @@
 
 Notable changes to Bandit Launcher. Nightly packages are numbered by build revision rather than by release, so entries here are dated.
 
+## 2026-12-18
+
+### Fixed
+
+**Packages install again, and updates keep their data.** Every CI build used to generate a brand new self-signed certificate because `staging\certs` is never cached, so each package was signed by a key the console had never seen. Device Portal answered an update with `0x80070005 Access denied`, and a clean install with the generic "For some reason it didn't work" dialog. Builds are now signed by the single certificate in `signing\`, publish the matching `.cer` next to every package, and stop instead of inventing a certificate when one is missing. `scripts\validate-appx-package.ps1` checks the identity, version, architecture, assets and signature of each package before it is uploaded. See [docs/SIGNING.md](docs/SIGNING.md).
+
+**The package identity is back to `BanditVault.Launcher`.** The identity had been switched to `Microsoft.MicrosoftEdge.BanditLauncher`, a Microsoft-owned name that is not ours to use and that installs as a different app, so the data of the previous install was unreachable. The original name is restored, `Publisher` stays `CN=BanditVault`, and the version base stays at 1.0.25 so an update outranks what is already installed.
+
+**A USB mouse now works in the launcher and in game without the relay.** Direct mouse input from GameInput was only polled while the relay was alive, so with a plain USB mouse the cursor never moved, clicks never reached a menu, and Minecraft never saw the camera. `mouse_support.dll` now owns the device and feeds the launcher and the GLFW shim through the same frames, the shim no longer reads the same mouse twice, and an idle mouse no longer flushes a held button as released.
+
+**Mouse capture no longer teleports the camera.** While the game held `GLFW_CURSOR_DISABLED`, absolute CoreWindow pointer positions were still being pushed into the cursor position callback, so the view jumped on every pointer event. Captured mode now uses relative deltas only and keeps the overlay cursor hidden.
+
+**Launcher clicks survive a slow frame.** The click latch required the previous frame to have seen the button up, so a press and release consumed in the same frame could be dropped, and the host state was only published after the first sample arrived.
+
 ## 2026-11-01
 
 ### Fixed

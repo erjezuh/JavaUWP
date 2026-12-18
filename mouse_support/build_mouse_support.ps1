@@ -45,7 +45,7 @@ Write-Host "Building mouse_support.dll (relay receiver + smoothing)..."
 & $tools.ClExe mouse_support.cpp /LD /EHsc /std:c++17 $CommonClFlags /O2 /DNDEBUG /D_UNICODE /DUNICODE /D_WIN32_WINNT=0x0A00 /Fo"$objPath" `
     /DWINAPI_FAMILY=WINAPI_FAMILY_APP `
     /link /OUT:"$dllPath" /IMPLIB:"$libPath" /MACHINE:X64 `
-    kernel32.lib ws2_32.lib
+    kernel32.lib ws2_32.lib windowsapp.lib gameinput.lib runtimeobject.lib ole32.lib oleaut32.lib
 if ($LASTEXITCODE -ne 0) { Pop-Location; throw "mouse_support build FAILED" }
 Pop-Location
 Set-BuildStamp -StampPath $stampPath -Stamp $stamp

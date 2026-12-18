@@ -17,6 +17,7 @@ on:
       - "config/**"
       - "log_configs/**"
       - "mesa-runtime/**"
+      - "signing/**"
       - "build.ps1"
       - "xbox_security.properties"
 
@@ -34,10 +35,11 @@ jobs:
     timeout-minutes: 180
 
     steps:
-      - name: Check out diagnostic branch
+      # No explicit ref: a workflow_dispatch builds the branch it was dispatched
+      # for, and a push builds the pushed branch.
+      - name: Check out build branch
         uses: actions/checkout@v5
         with:
-          ref: diagnostic/forgerust-tmp-write-check
           fetch-depth: 0
 
       - name: Set up JDK 17
@@ -61,14 +63,50 @@ jobs:
       - name: Export JDK 21 path
         shell: powershell
         run: |
-          "JAVA21_HOME=$env:JAVA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "JDK21_HOME=$env:JAVA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "JAVA21_HOME=$env:JAVA_HOME" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Set up JDK 25
         uses: actions/setup-java@v5
         with:
           distribution: microsoft
           java-version: "25"
+
+      - name: Prepare APPX signing certificate
+        shell: powershell
+        env:
+          APPX_CERT_PFX_BASE64: ${{ secrets.APPX_CERT_PFX_BASE64 }}
+          APPX_CERT_PASSWORD_IN: ${{ secrets.APPX_CERT_PASSWORD }}
+        run: |
+          # One certificate for every build, or the console rejects the package.
+          # Set APPX_CERT_PFX_BASE64 + APPX_CERT_PASSWORD to use your own PFX;
+          # otherwise the certificate committed in signing/ is used.
+          if ($env:APPX_CERT_PASSWORD_IN) {
+            "APPX_CERT_PASSWORD=$env:APPX_CERT_PASSWORD_IN" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "appx-signing.pfx"
+          if ($env:APPX_CERT_PFX_BASE64) {
+            $bytes = [Convert]::FromBase64String(($env:APPX_CERT_PFX_BASE64 -replace '\s', ''))
+            [System.IO.File]::WriteAllBytes($pfx, $bytes)
+            "APPX_CERT_PFX_PATH=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Signing with the PFX from the APPX_CERT_PFX_BASE64 secret"
+          } else {
+            Write-Warning "APPX_CERT_PFX_BASE64 is not set. Signing with signing/BanditVault-DevMode.pfx so the publisher and key stay stable across builds."
+          }
+
+      - name: Resolve diagnostic package version
+        shell: powershell
+        run: |
+          [xml]$manifest = Get-Content MC.Xbox\Package.appxmanifest
+          $parts = ([string]$manifest.Package.Identity.Version) -split '\.'
+          if ($parts.Count -ne 4) { throw "Package.appxmanifest Identity Version must have four numeric fields." }
+          $revision = [int]$env:GITHUB_RUN_NUMBER
+          if ($revision -lt 1) { $revision = 1 }
+          if ($revision -gt 65535) { $revision = 65535 }
+          $version = "$($parts[0]).$($parts[1]).$($parts[2]).$revision"
+          "APPX_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "APPX_FILE=BanditLauncher_$version.appx" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Diagnostic APPX version: $version"
 
       - name: Restore build and dependency cache
         uses: actions/cache@v4
@@ -86,26 +124,26 @@ jobs:
 
       - name: Build APPX
         shell: powershell
-        run: .\\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion 1.0.0.4
+        run: .\\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion $env:APPX_VERSION
 
-      - name: Validate APPX package contents
+      - name: Validate APPX package
         shell: powershell
         run: |
-          $makeappx = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
-          if (-not $makeappx) { throw "makeappx.exe not found" }
-          $package = "output\BanditLauncher_1.0.0.4.appx"
-          $unpack = Join-Path $env:RUNNER_TEMP "appx-validation"
-          Remove-Item -Recurse -Force $unpack -ErrorAction SilentlyContinue
-          & $makeappx unpack /p $package /d $unpack
-          if ($LASTEXITCODE -ne 0) { throw "APPX unpack validation failed" }
-          $requiredFiles = @("AppxManifest.xml", "Assets\StoreLogo.png", "Assets\Square44x44Logo.png", "Assets\Square150x150Logo.png", "Assets\Wide310x150Logo.png", "Assets\SplashScreen.png")
-          foreach ($file in $requiredFiles) { if (-not (Test-Path -LiteralPath (Join-Path $unpack $file))) { throw "Missing APPX file: $file" } }
-          Write-Host "APPX structure and manifest assets validated."
-      - name: Stage APPX and checksum
+          .\\scripts\\validate-appx-package.ps1 `
+            -AppxPath "output\\$env:APPX_FILE" `
+            -CerPath "output\\BanditVault-DevMode.cer" `
+            -ExpectedName "BanditVault.Launcher" `
+            -ExpectedPublisher "CN=BanditVault" `
+            -ExpectedVersion $env:APPX_VERSION `
+            -ExpectedArchitecture x64
+
+      - name: Stage APPX, certificate and checksum
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "output\\BanditLauncher_1.0.0.4.appx" "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Force
+          Copy-Item "output\\$env:APPX_FILE" "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Force
+          # imported once on the console so every future build signed by it installs
+          Copy-Item "output\\BanditVault-DevMode.cer" "dist\\BanditVault-DevMode.cer" -Force
           $hash = Get-FileHash "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Algorithm SHA256
           "$($hash.Hash.ToLowerInvariant())  BanditLauncher-ForgeRust-diagnostic.appx" | Set-Content -Path "dist\\SHA256SUMS.txt" -Encoding ascii
 
@@ -115,6 +153,7 @@ jobs:
           name: JavaUWP-ForgeRust-diagnostic-APPX
           path: |
             dist/BanditLauncher-ForgeRust-diagnostic.appx
+            dist/BanditVault-DevMode.cer
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14

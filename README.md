@@ -27,7 +27,7 @@ Java and controller support are included in the launcher package for the targets
 | Nightly | [Main nightly release](https://github.com/veroxsity/JavaUWP/releases/tag/nightly) | Optional mouse relay from a phone or PC on the same network. |
 | Native mouse | [Native mouse nightly release](https://github.com/veroxsity/JavaUWP/releases/tag/nightly-native) | Direct USB mouse input in launcher menus and Minecraft. |
 
-Download the `.appx` from the chosen release. For the native mouse build, also use the matching public `.cer` certificate from that release. Both releases include a `.sha256` file for checking the package download.
+Download the `.appx` from the chosen release, plus `BanditVault-DevMode.cer`: install that certificate on the console once and every later build signed by the same key installs as an update. Both releases include a `.sha256` file for checking the package download. Signing details are in [docs/SIGNING.md](docs/SIGNING.md).
 
 These are pre-release testing builds. Nightly builds are experimental and do not come with support. Read the release notes before installing.
 
@@ -35,7 +35,7 @@ These are pre-release testing builds. Nightly builds are experimental and do not
 
 ## Getting started
 
-1. Install the signed APPX through Xbox Device Portal while the console is in Developer Mode.
+1. Install `BanditVault-DevMode.cer` in Xbox Device Portal (Apps → Install certificate) while the console is in Developer Mode, then deploy the `.appx` from the same page.
 2. Open **Bandit Launcher**.
 3. When the Microsoft device code appears, open [microsoft.com/link](https://www.microsoft.com/link) on another device. Enter the code and sign in with the account that has Java Edition.
 4. Wait for the launcher to verify the account and Minecraft entitlement.

@@ -2343,13 +2343,12 @@ static void HandlePointerEvent(IPointerEventArgs* args, PointerDispatchKind kind
     double y = g_cursor_y;
     ComPtr<ABI::Windows::UI::Input::IPointerPointProperties> props;
     const bool hasPoint = ReadPointerEvent(args, &x, &y, &props);
-    if (hasPoint) {
-        if (g_cursorDisabled) {
-            DispatchCursorPos(x, y);
-        } else {
-            DispatchMouseWindowAbsolute(x, y);
-        }
-    } else if (kind == PointerDispatchEnter) {
+    if (hasPoint && !g_cursorDisabled) {
+        // Absolute pointer positions only drive the menu cursor. While the game
+        // holds GLFW_CURSOR_DISABLED it is the relative deltas that must reach
+        // Minecraft, otherwise every pointer move teleports the camera.
+        DispatchMouseWindowAbsolute(x, y);
+    } else if (!hasPoint && kind == PointerDispatchEnter) {
         DispatchCursorEnter(true);
     }
 
@@ -2451,6 +2450,18 @@ static void SyncGameInputMouseButtons(GameInputMouseButtons buttons) {
             (now & GameInputMouseButton5) ? GLFW_PRESS : GLFW_RELEASE, true);
 }
 static void PollGameInputMouse() {
+    // mouse_support already turns the GameInput mouse into mailbox frames. Two
+    // readers of the same device would apply every delta twice, which is why the
+    // shim only falls back to its own reader when that path is unavailable.
+    static bool nativeMouseLogged = false;
+    if (MouseSupport_NativeMouseAvailable() != 0) {
+        if (!nativeMouseLogged) {
+            nativeMouseLogged = true;
+            ShimLog("GameInput mouse handled by mouse_support; shim reader idle");
+        }
+        return;
+    }
+
     if (!EnsureGameInput()) return;
 
     ComPtr<IGameInputReading> reading;
@@ -2986,17 +2997,20 @@ extern "C" __declspec(dllexport) void glfwPollEvents(void) {
         }
     }
     PushMouseHostState();
-    const bool mouseCompanionActive = MouseCompanionActive();
+    // A direct USB mouse never "disconnects" the way an idle relay does, so it
+    // must not trip the inactivity flush and release a held button mid-action.
+    const bool mouseCompanionActive = MouseCompanionActive() ||
+        MouseSupport_NativeMouseAvailable() != 0;
     if (!mouseCompanionActive && g_mouse_active_latched) {
 
         FlushMouseButtonsForDeactivate();
     }
     g_mouse_active_latched = mouseCompanionActive;
 
-    if (mouseCompanionActive) {
-        DrainRemoteMouseInput();
-        PollGameInputMouse();
-    }
+    // Always drain: mouse_support keeps direct USB mouse input in the same
+    // mailbox, so a relay that has never been connected must not gate it.
+    DrainRemoteMouseInput();
+    PollGameInputMouse();
     PollGameInputGamepad(true);
     if (mouseCompanionActive && !g_gamepad_present) {
         PollCoreWindowPointerPosition();

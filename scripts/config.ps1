@@ -35,5 +35,12 @@ $ProjectConfig = [ordered]@{
     CertificateFileName      = "MC_DevMode.pfx"
     # throwaway password for a local dev-mode self-signed cert, the pfx itself is gitignored
     CertificatePassword      = if ($env:APPX_CERT_PASSWORD) { $env:APPX_CERT_PASSWORD } else { "devmode" }
+    # The one certificate every build is signed with. It ships with the repository
+    # because a certificate that changes between builds cannot be trusted by an
+    # Xbox that already installed (or is about to install) a previous package.
+    # Override it per build with APPX_CERT_PFX_PATH + APPX_CERT_PASSWORD (CI uses
+    # the APPX_CERT_PFX_BASE64 / APPX_CERT_PASSWORD secrets).
+    DevCertificateFileName   = "signing/BanditVault-DevMode.pfx"
+    DevCertificatePassword   = "banditvault-devmode"
     DefaultCertificateSubject = "CN=BanditVault"
 }

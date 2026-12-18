@@ -1,0 +1,143 @@
+# Validates a built APPX before it is uploaded or installed on a console.
+#
+# Everything here is a condition Device Portal enforces silently: a package that
+# fails any of these checks is either rejected with 0x80070005 or, on the Xbox
+# shell, with the generic "for some reason it didn't work" dialog.
+
+param(
+    [Parameter(Mandatory = $true)][string]$AppxPath,
+    [string]$CerPath,
+    [string]$SigningPfxPath = $env:APPX_CERT_PFX_PATH,
+    [string]$SigningPfxPassword = $env:APPX_CERT_PASSWORD,
+    [string]$ExpectedName,
+    [string]$ExpectedPublisher,
+    [string]$ExpectedVersion,
+    [string]$ExpectedArchitecture = "x64",
+    [switch]$SkipUnpack
+)
+
+$ErrorActionPreference = "Stop"
+
+. (Join-Path $PSScriptRoot "common.ps1")
+. (Join-Path $PSScriptRoot "appx-signing.ps1")
+
+function Assert-Check {
+    param(
+        [Parameter(Mandatory = $true)][bool]$Condition,
+        [Parameter(Mandatory = $true)][string]$Message
+    )
+
+    if (-not $Condition) { throw "APPX validation failed: $Message" }
+    Write-Host "  ok  $Message"
+}
+
+if (-not (Test-Path -LiteralPath $AppxPath)) { throw "APPX not found: $AppxPath" }
+$AppxPath = (Resolve-Path -LiteralPath $AppxPath).Path
+Write-Host "Validating $AppxPath"
+
+$sdk = Resolve-WindowsSdk
+$makeappx = Get-ChildItem "$($sdk.Root)bin\$($sdk.Version)\x64\makeappx.exe" -ErrorAction SilentlyContinue |
+    Select-Object -First 1 -ExpandProperty FullName
+if (-not $makeappx) {
+    $command = Get-Command makeappx -ErrorAction SilentlyContinue
+    if ($command) { $makeappx = $command.Source }
+}
+
+if (-not $SkipUnpack) {
+    if (-not $makeappx) { throw "makeappx.exe not found, so the package contents cannot be checked." }
+
+    $unpackRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("appx-validate-" + [guid]::NewGuid().ToString('N'))
+    try {
+        & $makeappx unpack /p $AppxPath /d $unpackRoot /o | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "makeappx unpack failed with exit code $LASTEXITCODE" }
+
+        $manifestPath = Join-Path $unpackRoot "AppxManifest.xml"
+        Assert-Check (Test-Path -LiteralPath $manifestPath) "AppxManifest.xml is present at the package root"
+
+        [xml]$manifest = Get-Content -LiteralPath $manifestPath
+        $identity = $manifest.Package.Identity
+
+        $name = [string]$identity.Name
+        $publisher = [string]$identity.Publisher
+        $version = [string]$identity.Version
+        $architecture = [string]$identity.ProcessorArchitecture
+
+        $family = Get-AppxPackageFamilyName -Name $name -Publisher $publisher
+        Write-Host "  identity $name | $publisher | $version | $architecture"
+        Write-Host "  package family name $family"
+
+        if ($ExpectedName) { Assert-Check ($name -eq $ExpectedName) "package identity name is $ExpectedName" }
+        if ($ExpectedPublisher) {
+            Assert-Check ((Normalize-AppxDistinguishedName $publisher) -eq (Normalize-AppxDistinguishedName $ExpectedPublisher)) "publisher matches $ExpectedPublisher"
+        }
+        if ($ExpectedVersion) { Assert-Check ($version -eq $ExpectedVersion) "package version is $ExpectedVersion" }
+        if ($ExpectedArchitecture) { Assert-Check ($architecture -eq $ExpectedArchitecture) "processor architecture is $ExpectedArchitecture" }
+
+        $versionParts = $version -split '\.'
+        Assert-Check ($versionParts.Count -eq 4) "package version has four numeric fields"
+        foreach ($part in $versionParts) {
+            $value = 0
+            Assert-Check ([int]::TryParse($part, [ref]$value) -and $value -ge 0 -and $value -le 65535) "version field $part is inside 0..65535"
+        }
+
+        # Xbox dev mode runs x64 packages only, and needs the entry point that the
+        # manifest names to exist inside the package.
+        $application = $manifest.Package.Applications.Application | Select-Object -First 1
+        Assert-Check ($null -ne $application) "manifest declares an application"
+        $executable = [string]$application.Executable
+        Assert-Check (-not [string]::IsNullOrWhiteSpace($executable)) "application executable is declared"
+        Assert-Check (Test-Path -LiteralPath (Join-Path $unpackRoot $executable)) "declared executable $executable is inside the package"
+
+        $required = @(
+            "AppxManifest.xml",
+            "Assets\StoreLogo.png",
+            "Assets\Square44x44Logo.png",
+            "Assets\Square150x150Logo.png",
+            "Assets\Wide310x150Logo.png",
+            "Assets\SplashScreen.png",
+            "natives\glfw.dll",
+            "natives\mouse_support.dll"
+        )
+        foreach ($file in $required) {
+            Assert-Check (Test-Path -LiteralPath (Join-Path $unpackRoot $file)) "package contains $file"
+        }
+
+        # A missing VCLibs framework package is the classic "installs, then dies at
+        # activation" case, so report what the manifest asks for.
+        $dependencies = @($manifest.Package.Dependencies.PackageDependency | Where-Object { $_ })
+        foreach ($dependency in $dependencies) {
+            Write-Host ("  note framework dependency {0} {1}+" -f $dependency.Name, $dependency.MinVersion)
+        }
+    } finally {
+        Remove-Item -Recurse -Force $unpackRoot -ErrorAction SilentlyContinue
+    }
+}
+
+$signature = Get-AuthenticodeSignature -FilePath $AppxPath
+Write-Host ("  signature status {0}" -f $signature.Status)
+Assert-Check ($signature.Status -ne 'NotSigned') "package is signed"
+Assert-Check ($signature.Status -ne 'HashMismatch') "package signature hash matches its contents"
+Assert-Check ($null -ne $signature.SignerCertificate) "package signature carries a signer certificate"
+
+$signer = $signature.SignerCertificate
+Write-Host ("  signer {0}" -f $signer.Subject)
+Write-Host ("  thumbprint {0}" -f $signer.Thumbprint)
+Write-Host ("  valid until {0:yyyy-MM-dd}" -f $signer.NotAfter)
+Assert-Check ($signer.NotAfter -gt (Get-Date)) "signer certificate has not expired"
+
+if ($ExpectedPublisher) {
+    Assert-Check ((Normalize-AppxDistinguishedName $signer.Subject) -eq (Normalize-AppxDistinguishedName $ExpectedPublisher)) "signer subject equals the manifest publisher"
+}
+
+if ($SigningPfxPath -and (Test-Path -LiteralPath $SigningPfxPath)) {
+    $password = $SigningPfxPassword
+    if (-not $password) { $password = $ProjectConfig.DevCertificatePassword }
+    $expected = Read-AppxCertificateFromPfx -PfxPath $SigningPfxPath -Password $password
+    Assert-Check ($signer.Thumbprint -eq $expected.Thumbprint) "package is signed by the build certificate"
+}
+
+if ($CerPath) {
+    Assert-Check (Test-Path -LiteralPath $CerPath) "public certificate $CerPath exists next to the package"
+}
+
+Write-Host "APPX validation passed."

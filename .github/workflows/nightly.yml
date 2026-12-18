@@ -72,6 +72,28 @@ jobs:
           distribution: microsoft
           java-version: "25"
 
+      - name: Prepare APPX signing certificate
+        shell: powershell
+        env:
+          APPX_CERT_PFX_BASE64: ${{ secrets.APPX_CERT_PFX_BASE64 }}
+          APPX_CERT_PASSWORD_IN: ${{ secrets.APPX_CERT_PASSWORD }}
+        run: |
+          # One certificate for every build, or the console rejects the package.
+          # Set APPX_CERT_PFX_BASE64 + APPX_CERT_PASSWORD to use your own PFX;
+          # otherwise the certificate committed in signing/ is used.
+          if ($env:APPX_CERT_PASSWORD_IN) {
+            "APPX_CERT_PASSWORD=$env:APPX_CERT_PASSWORD_IN" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "appx-signing.pfx"
+          if ($env:APPX_CERT_PFX_BASE64) {
+            $bytes = [Convert]::FromBase64String(($env:APPX_CERT_PFX_BASE64 -replace '\s', ''))
+            [System.IO.File]::WriteAllBytes($pfx, $bytes)
+            "APPX_CERT_PFX_PATH=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Signing with the PFX from the APPX_CERT_PFX_BASE64 secret"
+          } else {
+            Write-Warning "APPX_CERT_PFX_BASE64 is not set. Signing with signing/BanditVault-DevMode.pfx so the publisher and key stay stable across builds."
+          }
+
       - name: Clean generated outputs
         shell: powershell
         run: .\scripts\clean.ps1 -Apply
@@ -164,11 +186,24 @@ jobs:
         shell: powershell
         run: .\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion $env:APPX_VERSION
 
+      - name: Validate APPX package
+        shell: powershell
+        run: |
+          .\scripts\validate-appx-package.ps1 `
+            -AppxPath "output\$env:APPX_FILE" `
+            -CerPath "output\BanditVault-DevMode.cer" `
+            -ExpectedName "BanditVault.Launcher" `
+            -ExpectedPublisher "CN=BanditVault" `
+            -ExpectedVersion $env:APPX_VERSION `
+            -ExpectedArchitecture x64
+
       - name: Stage nightly asset
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "output\$env:APPX_FILE" dist\BanditLauncher-nightly.appx -Force
+          # the console imports this once to trust every build signed by it
+          Copy-Item "output\BanditVault-DevMode.cer" dist\BanditVault-DevMode.cer -Force
           $hash = Get-FileHash dist\BanditLauncher-nightly.appx -Algorithm SHA256
           "$($hash.Hash.ToLowerInvariant())  BanditLauncher-nightly.appx" | Set-Content -Path dist\BanditLauncher-nightly.sha256 -Encoding ascii
 
@@ -179,6 +214,7 @@ jobs:
           path: |
             dist/BanditLauncher-nightly.appx
             dist/BanditLauncher-nightly.sha256
+            dist/BanditVault-DevMode.cer
           if-no-files-found: error
 
       - name: Move nightly tag
@@ -199,7 +235,7 @@ jobs:
             -Sha $env:GITHUB_SHA `
             -AppxVersion $env:APPX_VERSION `
             -RunUrl "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID" `
-            -Asset dist\BanditLauncher-nightly.appx, dist\BanditLauncher-nightly.sha256
+            -Asset dist\BanditLauncher-nightly.appx, dist\BanditLauncher-nightly.sha256, dist\BanditVault-DevMode.cer
 
       - name: Save Fabric remap cache
         if: ${{ always() && steps.cache-fabric-remap.outputs.cache-hit != 'true' }}

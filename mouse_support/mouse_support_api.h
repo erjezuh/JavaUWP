@@ -49,6 +49,10 @@ MOUSE_SUPPORT_API void MouseSupport_SendCursorSync(double x, double y);
 MOUSE_SUPPORT_API void MouseSupport_SendWindowCursorSync(double x, double y);
 MOUSE_SUPPORT_API void MouseSupport_UpdateOverlay(double menuCursorX, double menuCursorY, int visible);
 MOUSE_SUPPORT_API unsigned int MouseSupport_LastActivityTickMs(void);
+// 1 once a direct USB mouse has produced at least one GameInput reading, which
+// tells the GLFW shim that mouse_support already owns the device.
+MOUSE_SUPPORT_API int MouseSupport_NativeMouseAvailable(void);
+MOUSE_SUPPORT_API unsigned int MouseSupport_LastNativeInputTickMs(void);
 MOUSE_SUPPORT_API double MouseSupport_SmoothingMs(void);
 
 #ifdef __cplusplus

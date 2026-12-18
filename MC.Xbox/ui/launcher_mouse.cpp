@@ -50,6 +50,11 @@ void LauncherMouse::Update(float renderWidth, float renderHeight) {
         return;
     }
 
+    // Publish the host state even before the first sample arrives. Without this
+    // the dll keeps its 1920x1080 gameplay defaults, the launcher never reports
+    // menu mode, and an absolute-tracking relay aims at the wrong resolution.
+    PushHostState(renderWidth, renderHeight);
+
     connected_ = false;
     if (activityProc_) {
         LastActivityFn activity = reinterpret_cast<LastActivityFn>(activityProc_);
@@ -95,22 +100,21 @@ void LauncherMouse::Update(float renderWidth, float renderHeight) {
 
         wheel_ += static_cast<float>(frame.wheel);
 
+        // The mailbox only reports edges for changes, so every press event here
+        // is a real new press. Requiring prevLeftDown_ to be false used to drop
+        // a click whenever the release edge was consumed by another reader.
         for (int i = 0; i < frame.buttonCount; ++i) {
             if (frame.buttons[i].button != 0) {
                 continue;
             }
             if (frame.buttons[i].action != 0) {
-                if (!prevLeftDown_) {
-                    clickLatched_ = true;
-                }
+                clickLatched_ = true;
                 prevLeftDown_ = true;
             } else {
                 prevLeftDown_ = false;
             }
         }
     }
-
-    PushHostState(renderWidth, renderHeight);
 }
 
 bool LauncherMouse::TakeClick() {

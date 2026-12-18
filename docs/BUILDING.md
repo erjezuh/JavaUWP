@@ -375,7 +375,7 @@ To include all ignored files, including downloaded cache files:
 - First launch downloads every required official file after sign in. A later launch should verify and skip files that are already downloaded.
 - Runtime download failure: check `LocalState\logs\current\mc_launch.log` for the manifest path, URL, HTTP status, or SHA1 mismatch.
 - Modrinth browse/install failure: check `LocalState\logs\current\mc_launch.log` for `Modrinth search`, `Modrinth versions`, HTTP status, download, or SHA1 verification messages.
-- Package signing failure: check that the local certificate under `staging\certs` matches the manifest publisher and has its private key. Keep the existing signing identity.
+- Package signing failure: every build is signed by `signing\BanditVault-DevMode.pfx`, whose subject has to equal `Identity/@Publisher` in the manifest. See [SIGNING.md](SIGNING.md). Leave the identity and the certificate alone; rotating either one makes the console refuse the package (`0x80070005`) and orphans LocalState.
 - If you can't find your appdata folder, type `%appdata%` into your address bar in your file explorer.
 
 ## Local cache setup

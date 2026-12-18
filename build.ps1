@@ -6,6 +6,8 @@ param(
     [string]$FabricLoader,
     [string]$AssetIndex,
     [string]$AppxVersion = $env:APPX_VERSION,
+    [string]$SigningPfxPath = $env:APPX_CERT_PFX_PATH,
+    [string]$SigningPfxPassword = $env:APPX_CERT_PASSWORD,
     [ValidateSet("", "nightly", "stable", "nightly-native")]
     [string]$ReleaseChannel = "",
     [switch]$KeepStaging,
@@ -1295,29 +1297,21 @@ foreach ($name in $appxAssetNames) {
 }
 
 Write-Host "=== Packaging ==="
-$cert = Join-Path $certDir $ProjectConfig.CertificateFileName
-$certName = if ($env:APPX_CERT_SUBJECT) { $env:APPX_CERT_SUBJECT } else { $ProjectConfig.DefaultCertificateSubject }
 
-if (-not (Test-Path $cert)) {
-    $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject $certName `
-        -KeyUsage DigitalSignature -CertStoreLocation "Cert:\CurrentUser\My" `
-        -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3","2.5.29.19={text}")
-    Export-PfxCertificate -Cert $c -FilePath $cert `
-        -Password (ConvertTo-SecureString $ProjectConfig.CertificatePassword -AsPlainText -Force) | Out-Null
-    Write-Host "Generated cert"
-}
-
-$allSigningCertCandidates = Get-ChildItem Cert:\CurrentUser\My |
-    Where-Object {
-        $_.HasPrivateKey -and
-        ($_.EnhancedKeyUsageList | Where-Object { $_.FriendlyName -eq 'Code Signing' })
-    }
-$exactSigningCertCandidates = $allSigningCertCandidates | Where-Object { $_.Subject -eq $certName } | Sort-Object NotBefore -Descending
-$banditVaultSigningCertCandidates = $allSigningCertCandidates | Where-Object { $_.Subject -like '*BanditVault*' -and $_.Subject -ne $certName } | Sort-Object NotBefore -Descending
-$signingCertCandidates = @($exactSigningCertCandidates) + @($banditVaultSigningCertCandidates)
-if (-not $signingCertCandidates) {
-    throw "No signing certificate for '$certName' in Cert:\CurrentUser\My. Restore the BanditVault certificate, or set APPX_CERT_SUBJECT to the subject you want to sign with. Signing with an unrelated certificate changes the package family name and loses LocalState."
-}
+# One certificate, one Publisher, every build. See scripts/appx-signing.ps1.
+. (Join-Path $root "scripts\appx-signing.ps1")
+$manifestPublisher = [string]$sourceManifest.Package.Identity.Publisher
+$manifestName = [string]$sourceManifest.Package.Identity.Name
+$signing = Resolve-AppxSigningContext `
+    -RepositoryRoot $root `
+    -PfxPath $SigningPfxPath `
+    -PfxPassword $SigningPfxPassword `
+    -ExpectedSubject $manifestPublisher `
+    -AllowGenerate:(-not ($env:GITHUB_ACTIONS -eq 'true' -or $env:CI -eq 'true'))
+Write-Host ("Signing certificate: {0} ({1})" -f $signing.Subject, $signing.Source)
+Write-Host ("  thumbprint       {0}" -f $signing.Thumbprint)
+Write-Host ("  valid until      {0}" -f $signing.NotAfter.ToString("yyyy-MM-dd"))
+Write-Host ("  package family   {0}" -f (Get-AppxPackageFamilyName -Name $manifestName -Publisher $manifestPublisher))
 
 $makeappx = Get-ChildItem "${sdkRoot}bin\$sdkVer\x64\makeappx.exe","${sdkRoot}bin\$sdkToolsFallbackVer\x64\makeappx.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
 if (-not $makeappx) {
@@ -1348,34 +1342,26 @@ if (-not $SkipVersionManifests -and -not $SkipVersionCompat) {
 if ($LASTEXITCODE -ne 0) { throw "MakeAppx failed" }
 if ($StrictTargets) { & (Join-Path $root "scripts\validate-modern-version-matrix.ps1") -AppxPath $appx }
 
-function Invoke-AppxSign {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$AppxPath,
-
-        [Parameter(Mandatory = $true)]
-        [string]$CertificateThumbprint,
-
-        [Parameter(Mandatory = $true)]
-        [string]$SigntoolPath
-    )
-
-    & $SigntoolPath sign /fd SHA256 /sha1 $CertificateThumbprint $AppxPath | Write-Host
-    return ($LASTEXITCODE -eq 0)
+Write-Host "Signing $appx with $($signing.Subject) ..."
+& $signtool sign /fd SHA256 /f $signing.PfxPath /p $signing.Password $appx | Write-Host
+if ($LASTEXITCODE -ne 0) {
+    throw "signtool failed to sign $appx with $($signing.PfxPath). Check that the PFX password is correct and that the certificate has not expired."
 }
 
-$signingSucceeded = $false
-foreach ($signingCert in $signingCertCandidates) {
-    if (Invoke-AppxSign -AppxPath $appx -CertificateThumbprint $signingCert.Thumbprint -SigntoolPath $signtool) {
-        $signingSucceeded = $true
-        Write-Host "Signed appx with $($signingCert.Subject)"
-        break
-    }
+$signature = Get-AuthenticodeSignature -FilePath $appx
+if ($signature.Status -eq 'HashMismatch' -or $signature.Status -eq 'NotSigned' -or -not $signature.SignerCertificate) {
+    throw "The package signature did not validate after signing (status: $($signature.Status))."
 }
+if ($signature.SignerCertificate.Thumbprint -ne $signing.Thumbprint) {
+    throw "The package was signed by $($signature.SignerCertificate.Thumbprint) instead of $($signing.Thumbprint). Refusing to publish a package with a different signing identity."
+}
+Write-Host ("Signed appx with {0} (signature status: {1})" -f $signing.Subject, $signature.Status)
 
-if (-not $signingSucceeded) {
-    throw "Appx signing failed with every certificate matching '$certName'. The certificate is present but signtool rejected it, so check that it has not expired and that its private key is readable. Nothing was deleted."
-}
+# The console needs the public certificate to trust the package, so it always
+# ships next to the package instead of being re-created on the build machine.
+$appxCer = Join-Path $outDir ("BanditVault-DevMode.cer")
+Export-AppxSigningCertificate -SigningContext $signing -CerPath $appxCer | Out-Null
+Write-Host "Exported signing certificate: $appxCer"
 if (-not (Test-Path $appx)) { throw "Appx package was not created" }
 
 if (-not $KeepStaging) {

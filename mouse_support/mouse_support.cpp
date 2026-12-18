@@ -3,6 +3,8 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <wrl/client.h>
+#include <GameInput.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -45,6 +47,20 @@ volatile LONG g_started = 0;
 volatile LONG g_shutdown = 0;
 volatile LONG g_lastActivityTick = 0;
 HANDLE g_receiveThread = nullptr;
+
+// Native (direct USB) mouse input. GameInput is the only API that hands a UWP
+// app raw mouse deltas plus per-button state without a CoreWindow, so the same
+// thread feeds the launcher and the GLFW shim through the shared mailbox.
+Microsoft::WRL::ComPtr<IGameInput> g_gameInput;
+bool g_gameInputTried = false;
+bool g_haveNativeMouseState = false;
+GameInputMouseState g_lastNativeMouseState = {};
+HANDLE g_nativeThread = nullptr;
+volatile LONG g_nativeMouseAvailable = 0;
+volatile LONG g_lastNativeInputTick = 0;
+volatile LONG g_lastRelayInputTick = 0;
+const DWORD kRelayPriorityMs = 400;
+const DWORD kNativePollMs = 2;
 
 int g_pendingMode = -1;
 int g_reportedMode = kCursorModeDisabled;
@@ -162,6 +178,99 @@ void RememberStatusAddress(const sockaddr_in& from) {
     g_statusAddr = statusTo;
     g_haveStatusAddr = true;
     ReleaseSRWLockExclusive(&g_lock);
+}
+
+bool EnsureNativeMouse() {
+    if (g_gameInput) return true;
+    if (g_gameInputTried) return false;
+
+    g_gameInputTried = true;
+    Microsoft::WRL::ComPtr<IGameInput> input;
+    const HRESULT hr = GameInputCreate(input.GetAddressOf());
+    if (FAILED(hr) || !input) {
+        Log("GameInputCreate failed hr=0x%08X, direct USB mouse input unavailable", hr);
+        return false;
+    }
+
+    input->SetFocusPolicy(GameInputExclusiveForegroundInput);
+    g_gameInput = input;
+    Log("GameInput ready, direct USB mouse input enabled");
+    return true;
+}
+
+void SubmitNativeButtons(unsigned int buttons) {
+    struct BitMap { unsigned int mask; int bit; };
+    static const BitMap kMap[] = {
+        { static_cast<unsigned int>(GameInputMouseLeftButton), 1 },
+        { static_cast<unsigned int>(GameInputMouseRightButton), 2 },
+        { static_cast<unsigned int>(GameInputMouseMiddleButton), 4 },
+        { static_cast<unsigned int>(GameInputMouseButton4), 8 },
+        { static_cast<unsigned int>(GameInputMouseButton5), 16 },
+    };
+
+    for (const BitMap& entry : kMap) {
+        g_mailbox.submitButtonValue(entry.bit, (buttons & entry.mask) ? 1 : 0);
+    }
+}
+
+void PollNativeMouse() {
+    if (!EnsureNativeMouse()) return;
+
+    Microsoft::WRL::ComPtr<IGameInputReading> reading;
+    const HRESULT hr = g_gameInput->GetCurrentReading(GameInputKindMouse, nullptr, reading.GetAddressOf());
+    if (FAILED(hr) || !reading) return;
+
+    GameInputMouseState state = {};
+    if (!reading->GetMouseState(&state)) return;
+
+    // A live relay owns the input while it is sending, so a USB mouse that is
+    // also plugged in cannot double up on every movement.
+    const LONG lastRelayTick = InterlockedCompareExchange(&g_lastRelayInputTick, 0, 0);
+    const bool relayActive = lastRelayTick != 0 &&
+        (DWORD)(GetTickCount() - (DWORD)lastRelayTick) <= kRelayPriorityMs;
+
+    const long long tMicros = NowMicros();
+    AcquireSRWLockExclusive(&g_lock);
+    if (!g_haveNativeMouseState) {
+        g_lastNativeMouseState = state;
+        g_haveNativeMouseState = true;
+        InterlockedExchange(&g_nativeMouseAvailable, 1);
+        ReleaseSRWLockExclusive(&g_lock);
+        return;
+    }
+
+    const long long dx = (long long)state.positionX - (long long)g_lastNativeMouseState.positionX;
+    const long long dy = (long long)state.positionY - (long long)g_lastNativeMouseState.positionY;
+    const long long wheel = (long long)state.wheelY - (long long)g_lastNativeMouseState.wheelY;
+    const unsigned int buttons = (unsigned int)state.buttons;
+    const unsigned int previousButtons = (unsigned int)g_lastNativeMouseState.buttons;
+    g_lastNativeMouseState = state;
+
+    if (!relayActive) {
+        if (dx != 0 || dy != 0 || wheel != 0) {
+            g_mailbox.submitRelative(tMicros, (double)dx, (double)dy, (double)wheel);
+        }
+        if (buttons != previousButtons) {
+            SubmitNativeButtons(buttons);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+
+    InterlockedExchange(&g_nativeMouseAvailable, 1);
+    if ((!relayActive && (dx != 0 || dy != 0 || wheel != 0 || buttons != previousButtons))) {
+        InterlockedExchange(&g_lastNativeInputTick, (LONG)GetTickCount());
+        InterlockedExchange(&g_lastActivityTick, (LONG)GetTickCount());
+    }
+}
+
+DWORD WINAPI NativeMouseThreadProc(LPVOID) {
+    Log("native mouse thread starting");
+    while (InterlockedCompareExchange(&g_shutdown, 0, 0) == 0) {
+        PollNativeMouse();
+        Sleep(kNativePollMs);
+    }
+    Log("native mouse thread stopped");
+    return 0;
 }
 
 DWORD WINAPI ReceiveThreadProc(LPVOID) {
@@ -287,6 +396,7 @@ DWORD WINAPI ReceiveThreadProc(LPVOID) {
 
         RememberStatusAddress(from);
         InterlockedExchange(&g_lastActivityTick, (LONG)GetTickCount());
+        InterlockedExchange(&g_lastRelayInputTick, (LONG)GetTickCount());
         const long long tMicros = NowMicros();
         AcquireSRWLockExclusive(&g_lock);
         if (absolutePacket) {
@@ -409,6 +519,10 @@ MOUSE_SUPPORT_API void MouseSupport_Init(void) {
     InterlockedExchange(&g_shutdown, 0);
     g_receiveThread = CreateThread(nullptr, 0, ReceiveThreadProc, nullptr, 0, nullptr);
     if (!g_receiveThread) { closesocket(g_statusSocket); g_statusSocket = INVALID_SOCKET; WSACleanup(); g_winsockStarted = false; InterlockedExchange(&g_started, 0); return; }
+    g_nativeThread = CreateThread(nullptr, 0, NativeMouseThreadProc, nullptr, 0, nullptr);
+    if (!g_nativeThread) {
+        Log("native mouse thread failed to start");
+    }
     Log("initialized (freshness %.0fms, stall %.0fms, smoothTau %.1fms, clamp %.0f, diag %d)", freshnessMs, g_stallMs, g_smoothTauMs, g_clampMax, g_diag ? 1 : 0);
 }
 
@@ -420,6 +534,11 @@ MOUSE_SUPPORT_API void MouseSupport_Shutdown(void) {
         WaitForSingleObject(g_receiveThread, INFINITE);
         CloseHandle(g_receiveThread);
         g_receiveThread = nullptr;
+    }
+    if (g_nativeThread) {
+        WaitForSingleObject(g_nativeThread, INFINITE);
+        CloseHandle(g_nativeThread);
+        g_nativeThread = nullptr;
     }
     if (g_statusSocket != INVALID_SOCKET) {
         closesocket(g_statusSocket);
@@ -528,6 +647,14 @@ MOUSE_SUPPORT_API void MouseSupport_UpdateOverlay(double menuCursorX, double men
 
 MOUSE_SUPPORT_API unsigned int MouseSupport_LastActivityTickMs(void) {
     return (unsigned int)InterlockedCompareExchange(&g_lastActivityTick, 0, 0);
+}
+
+MOUSE_SUPPORT_API int MouseSupport_NativeMouseAvailable(void) {
+    return InterlockedCompareExchange(&g_nativeMouseAvailable, 0, 0) == 1 ? 1 : 0;
+}
+
+MOUSE_SUPPORT_API unsigned int MouseSupport_LastNativeInputTickMs(void) {
+    return (unsigned int)InterlockedCompareExchange(&g_lastNativeInputTick, 0, 0);
 }
 
 MOUSE_SUPPORT_API double MouseSupport_SmoothingMs(void) {
