@@ -645,7 +645,7 @@ if ($fabricLoaderVersions -contains "0.14.25") {
 }
 # Bundled mods (compat mod, optionally diagnostics) live under runtime\bundled-mods.
 # App.cpp copies them into LocalState\game\mods on launch.
-foreach ($name in @("banditvault-xbox-compat-1.0.0.jar", "banditvault-fabric-controller-1.0.0.jar")) {
+foreach ($name in @("banditvault-xbox-compat-1.0.0.jar")) {
     $source = Join-Path $gameDir "mods\$name"
     if (-not (Test-JarComplete $source)) { throw "Required bundled mod missing or incomplete $source" }
     Copy-Item -LiteralPath $source -Destination (Join-Path $pkg "runtime\bundled-mods\$name") -Force
@@ -783,84 +783,8 @@ if (-not $SkipVersionCompat) {
             Add-BuildFailure -Stage "Compat mod" -Target $targetId -Reason $_.Exception.Message
             if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
         }
-        if (Test-FabricControllerTarget -Target $row) {
-            Write-Host "Building per-version Fabric controller mod: $targetId"
-            try {
-                & (Join-Path $root "controller_mod\fabric\build_fabric_controller_mod.ps1") `
-                    -MinecraftVersion $row.minecraftVersion `
-                    -LoaderVersion $lv `
-                    -OutputDir $outDir
-            } catch {
-                Add-BuildFailure -Stage "Fabric controller mod" -Target $targetId -Reason $_.Exception.Message
-            }
-        } else {
-            Write-Host "Skipping per-version Fabric controller mod for ${targetId}: no bundled controller provider for this target"
-        }
     }
-    foreach ($row in $forgeTargets) {
-        $lv = $row.loaderVersion
-        $targetId = "$($row.minecraftVersion)-forge-$lv"
-        if (-not (Test-ForgeControllerTarget -Target $row)) {
-            Write-Host "Skipping per-version forge controller mod for ${targetId}: no bundled controller provider for this target"
-            continue
-        }
-        $outDir = Join-Path $versionModsRoot $targetId
-        Write-Host "Building per-version forge controller mod: $targetId"
-        try {
-            & (Join-Path $root "controller_mod\forge\build_forge_controller_mod.ps1") `
-                -MinecraftVersion $row.minecraftVersion `
-                -ForgeVersion "$($row.minecraftVersion)-$lv" `
-                -OutputDir $outDir
-        } catch {
-            Add-BuildFailure -Stage "Forge controller mod" -Target $targetId -Reason $_.Exception.Message
-            if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
-        }
-    }
-    foreach ($row in $cleanroomTargets) {
-        $lv = $row.loaderVersion
-        $targetId = "$($row.minecraftVersion)-cleanroom-$lv"
-        try {
-            & (Join-Path $root "patch\cleanroom\build_cleanroom_patch.ps1") `
-                -CleanroomVersion $lv `
-                -OutputJar (Join-Path $pkg "cleanroom-uwp-patch.jar")
-        } catch {
-            Add-BuildFailure -Stage "Cleanroom UWP patch" -Target $targetId -Reason $_.Exception.Message
-        }
-        if ($row.controllerProvider -ne "cleanroom") {
-            Write-Host "Skipping per-version Cleanroom controller mod for ${targetId}: no bundled controller provider for this target"
-            continue
-        }
-        $outDir = Join-Path $versionModsRoot $targetId
-        Write-Host "Building per-version Cleanroom controller mod: $targetId"
-        try {
-            & (Join-Path $root "controller_mod\cleanroom\build_cleanroom_controller_mod.ps1") `
-                -MinecraftVersion $row.minecraftVersion `
-                -CleanroomVersion $lv `
-                -OutputDir $outDir
-        } catch {
-            Add-BuildFailure -Stage "Cleanroom controller mod" -Target $targetId -Reason $_.Exception.Message
-            if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
-        }
-    }
-    foreach ($row in $neoForgeTargets) {
-        $lv = $row.loaderVersion
-        $targetId = "$($row.minecraftVersion)-neoforge-$lv"
-        if (-not (Test-NeoForgeControllerTarget -Target $row)) {
-            Write-Host "Skipping per-version NeoForge controller mod for ${targetId}: no bundled controller provider for this target"
-            continue
-        }
-        $outDir = Join-Path $versionModsRoot $targetId
-        Write-Host "Building per-version NeoForge controller mod: $targetId"
-        try {
-            & (Join-Path $root "controller_mod\neoforge\build_neoforge_controller_mod.ps1") `
-                -MinecraftVersion $row.minecraftVersion `
-                -NeoForgeVersion $lv `
-                -OutputDir $outDir
-        } catch {
-            Add-BuildFailure -Stage "NeoForge controller mod" -Target $targetId -Reason $_.Exception.Message
-            if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
-        }
-    }
+
 } else {
     Write-Host "Skipping per-version compat mods (-SkipVersionCompat)"
 }
