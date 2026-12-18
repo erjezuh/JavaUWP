@@ -200,6 +200,66 @@ bool EnsureDirectoryTree(const std::wstring& path) {
     return created != INVALID_FILE_ATTRIBUTES && (created & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
+
+bool ProbeDirectoryWritable(const std::wstring& path) {
+    if (path.empty()) {
+        WriteLog(L"Temp directory probe failed: empty path");
+        return false;
+    }
+
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD error = GetLastError();
+        WriteLogF(L"Temp directory probe: GetFileAttributes failed path=%s winerr=%u",
+            path.c_str(), error);
+        return false;
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        WriteLogF(L"Temp directory probe failed: path is not a directory: %s", path.c_str());
+        return false;
+    }
+
+    static std::atomic<unsigned long long> sequence{0};
+    const std::wstring probePath = path + L"\\.__javauwp_write_probe-" +
+        std::to_wstring(GetCurrentProcessId()) + L"-" +
+        std::to_wstring(GetTickCount64()) + L"-" +
+        std::to_wstring(++sequence);
+
+    HANDLE file = CreateFileW(
+        probePath.c_str(),
+        GENERIC_WRITE,
+        0,
+        nullptr,
+        CREATE_NEW,
+        FILE_ATTRIBUTE_TEMPORARY,
+        nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        WriteLogF(L"Temp directory probe: CreateFile failed path=%s winerr=%u",
+            probePath.c_str(), error);
+        return false;
+    }
+
+    const char marker = 'J';
+    DWORD written = 0;
+    const BOOL writeOk = WriteFile(file, &marker, 1, &written, nullptr);
+    const DWORD writeError = writeOk ? ERROR_SUCCESS : GetLastError();
+    const BOOL closeOk = CloseHandle(file);
+    const DWORD closeError = closeOk ? ERROR_SUCCESS : GetLastError();
+    const BOOL deleteOk = DeleteFileW(probePath.c_str());
+    const DWORD deleteError = deleteOk ? ERROR_SUCCESS : GetLastError();
+
+    if (!writeOk || written != 1 || !closeOk || !deleteOk) {
+        WriteLogF(
+            L"Temp directory probe failed path=%s write=%u written=%u writeErr=%u close=%u closeErr=%u delete=%u deleteErr=%u",
+            path.c_str(), writeOk, written, writeError, closeOk, closeError, deleteOk, deleteError);
+        return false;
+    }
+
+    WriteLogF(L"Temp directory probe OK: %s", path.c_str());
+    return true;
+}
+
 bool DirectoryExists(const std::wstring& path) {
     const DWORD attrs = GetFileAttributesW(path.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
