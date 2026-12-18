@@ -184,13 +184,18 @@ jobs:
       - name: Validate APPX package
         shell: powershell
         run: |
-          .\scripts\validate-appx-package.ps1 `
-            -AppxPath "output\$env:APPX_FILE" `
-            -CerPath "output\BanditVault-DevMode.cer" `
-            -ExpectedName "BanditVault.Launcher" `
-            -ExpectedPublisher "CN=BanditVault" `
-            -ExpectedVersion $env:APPX_VERSION `
-            -ExpectedArchitecture x64
+          try {
+            .\scripts\validate-appx-package.ps1 `
+              -AppxPath "output\$env:APPX_FILE" `
+              -CerPath "output\BanditVault-DevMode.cer" `
+              -ExpectedName "BanditVault.Launcher" `
+              -ExpectedPublisher "CN=BanditVault" `
+              -ExpectedVersion $env:APPX_VERSION `
+              -ExpectedArchitecture x64
+          } catch {
+            Write-Host "::error title=APPX validation::$($_.Exception.Message)"
+            exit 1
+          }
 
       - name: Stage stable asset
         shell: powershell

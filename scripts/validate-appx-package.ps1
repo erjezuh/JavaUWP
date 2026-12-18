@@ -23,11 +23,16 @@ $ErrorActionPreference = "Stop"
 
 function Assert-Check {
     param(
-        [Parameter(Mandatory = $true)][bool]$Condition,
-        [Parameter(Mandatory = $true)][string]$Message
+        [bool]$Condition,
+        [string]$Message
     )
 
-    if (-not $Condition) { throw "APPX validation failed: $Message" }
+    if (-not $Condition) {
+        # GitHub surfaces workflow commands as check annotations, which is the
+        # only failure detail available when the job log is not reachable.
+        Write-Host "::error title=APPX validation::$Message"
+        throw "APPX validation failed: $Message"
+    }
     Write-Host "  ok  $Message"
 }
 
@@ -35,26 +40,46 @@ if (-not (Test-Path -LiteralPath $AppxPath)) { throw "APPX not found: $AppxPath"
 $AppxPath = (Resolve-Path -LiteralPath $AppxPath).Path
 Write-Host "Validating $AppxPath"
 
-$sdk = Resolve-WindowsSdk
-$makeappx = Get-ChildItem "$($sdk.Root)bin\$($sdk.Version)\x64\makeappx.exe" -ErrorAction SilentlyContinue |
-    Select-Object -First 1 -ExpandProperty FullName
-if (-not $makeappx) {
+function Resolve-MakeAppx {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    try {
+        $sdk = Resolve-WindowsSdk
+        foreach ($file in (Get-ChildItem (Join-Path $sdk.Root "bin") -Directory -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending)) {
+            $candidates.Add((Join-Path $file.FullName "x64\makeappx.exe"))
+        }
+    } catch {
+        Write-Host "  note $($_.Exception.Message)"
+    }
+    $kits = Join-Path ${env:ProgramFiles(x86)} "Windows Kits\10\bin"
+    foreach ($file in (Get-ChildItem $kits -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)) {
+        $candidates.Add((Join-Path $file.FullName "x64\makeappx.exe"))
+    }
     $command = Get-Command makeappx -ErrorAction SilentlyContinue
-    if ($command) { $makeappx = $command.Source }
+    if ($command) { $candidates.Add($command.Source) }
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate)) { return $candidate }
+    }
+    return $null
 }
+
+$makeappx = Resolve-MakeAppx
+Write-Host "  makeappx $makeappx"
 
 if (-not $SkipUnpack) {
     if (-not $makeappx) { throw "makeappx.exe not found, so the package contents cannot be checked." }
 
     $unpackRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("appx-validate-" + [guid]::NewGuid().ToString('N'))
     try {
-        & $makeappx unpack /p $AppxPath /d $unpackRoot /o | Out-Host
+        & $makeappx unpack /p $AppxPath /d $unpackRoot | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "makeappx unpack failed with exit code $LASTEXITCODE" }
 
         $manifestPath = Join-Path $unpackRoot "AppxManifest.xml"
         Assert-Check (Test-Path -LiteralPath $manifestPath) "AppxManifest.xml is present at the package root"
 
-        [xml]$manifest = Get-Content -LiteralPath $manifestPath
+        $manifest = New-Object System.Xml.XmlDocument
+        $manifest.Load($manifestPath)
         $identity = $manifest.Package.Identity
 
         $name = [string]$identity.Name

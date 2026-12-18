@@ -120,32 +120,37 @@ jobs:
 
       - name: Prepare build cache
         shell: powershell
-        run: .\\scripts\\setup.ps1
+        run: .\scripts\setup.ps1
 
       - name: Build APPX
         shell: powershell
-        run: .\\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion $env:APPX_VERSION
+        run: .\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion $env:APPX_VERSION
 
       - name: Validate APPX package
         shell: powershell
         run: |
-          .\\scripts\\validate-appx-package.ps1 `
-            -AppxPath "output\\$env:APPX_FILE" `
-            -CerPath "output\\BanditVault-DevMode.cer" `
-            -ExpectedName "BanditVault.Launcher" `
-            -ExpectedPublisher "CN=BanditVault" `
-            -ExpectedVersion $env:APPX_VERSION `
-            -ExpectedArchitecture x64
+          try {
+            .\scripts\validate-appx-package.ps1 `
+              -AppxPath "output\$env:APPX_FILE" `
+              -CerPath "output\BanditVault-DevMode.cer" `
+              -ExpectedName "BanditVault.Launcher" `
+              -ExpectedPublisher "CN=BanditVault" `
+              -ExpectedVersion $env:APPX_VERSION `
+              -ExpectedArchitecture x64
+          } catch {
+            Write-Host "::error title=APPX validation::$($_.Exception.Message)"
+            exit 1
+          }
 
       - name: Stage APPX, certificate and checksum
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "output\\$env:APPX_FILE" "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Force
+          Copy-Item "output\$env:APPX_FILE" "dist\BanditLauncher-ForgeRust-diagnostic.appx" -Force
           # imported once on the console so every future build signed by it installs
-          Copy-Item "output\\BanditVault-DevMode.cer" "dist\\BanditVault-DevMode.cer" -Force
-          $hash = Get-FileHash "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Algorithm SHA256
-          "$($hash.Hash.ToLowerInvariant())  BanditLauncher-ForgeRust-diagnostic.appx" | Set-Content -Path "dist\\SHA256SUMS.txt" -Encoding ascii
+          Copy-Item "output\BanditVault-DevMode.cer" "dist\BanditVault-DevMode.cer" -Force
+          $hash = Get-FileHash "dist\BanditLauncher-ForgeRust-diagnostic.appx" -Algorithm SHA256
+          "$($hash.Hash.ToLowerInvariant())  BanditLauncher-ForgeRust-diagnostic.appx" | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
 
       - name: Upload APPX artifact
         uses: actions/upload-artifact@v6
