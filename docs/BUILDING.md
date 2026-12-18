@@ -296,6 +296,37 @@ Run:
 .\build.ps1
 ```
 
+### Build phases
+
+`build.ps1` is one pipeline with three stages, and `-Phase` lets you stop or
+resume at a stage boundary instead of replaying everything:
+
+| Stage | What it produces | Where it lives |
+| --- | --- | --- |
+| prepare | downloaded game files, libraries, assets, natives, tools | `staging\cache` |
+| compile | `MC.Xbox.exe`, `glfw.dll`, `mouse_support.dll`, the Java patch jars, the compat mod | `staging\build` |
+| package | staged `PackageContent`, `output\BanditLauncher_<version>.appx`, the `.cer` | `staging\package`, `output` |
+
+```powershell
+.\scripts\setup.ps1              # prepare only
+.\build.ps1 -Phase compile        # prepare + compile, stops before the JRE copy
+.\build.ps1 -Phase package        # reuses compiled outputs, never recompiles silently
+.\build.ps1                       # everything (-Phase all)
+```
+
+`-Phase package` refuses to start when `staging\build` has no compiled outputs,
+so a packaging-only run can never quietly turn into a full rebuild. Each run
+prints a per-stage timing table and appends it to the GitHub Actions step
+summary; the same numbers are written to `staging\notes\build-timings.txt`.
+
+Compilation is incremental on its own: every artefact is stamped with the hash
+of its sources, the compiler and the SDK, so a run only recompiles what changed.
+`MC.Xbox.exe` has its own script (`MC.Xbox\build_mcxbox.ps1`), which is why
+editing the packaging half of `build.ps1` no longer triggers a native rebuild.
+Set `BANDIT_FORCE_REBUILD=1` to ignore every stamp.
+
+Caching in CI is described in [CACHING.md](CACHING.md).
+
 ## Nightly Workflow
 
 The GitHub Actions workflow in `.github/workflows/nightly.yml` builds and publishes the moving `nightly` release when relevant source, build, runtime, or workflow files change on `main`. Documentation only changes such as README updates do not trigger a nightly package.

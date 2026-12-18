@@ -333,6 +333,32 @@ function New-BuildStamp {
     }
 }
 
+function Get-FunctionBuildFingerprint {
+    # Incremental stamps used to hash the whole calling script, so editing the
+    # packaging half of build.ps1 threw away every compiled Java patch. Hashing
+    # the body of the function that actually builds the artefact keeps the stamp
+    # narrow without losing the "code changed, rebuild" guarantee. Falls back to
+    # the script when the function body is not introspectable.
+    param(
+        [Parameter(Mandatory = $true)][string]$FunctionName,
+        [Parameter(Mandatory = $true)][string]$ScriptPath
+    )
+
+    $command = Get-Command -Name $FunctionName -CommandType Function -ErrorAction SilentlyContinue
+    if ($command -and -not [string]::IsNullOrWhiteSpace($command.Definition)) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($command.Definition)
+            $hash = [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace("-", "")
+        } finally {
+            $sha.Dispose()
+        }
+        return "function|$FunctionName|$hash"
+    }
+
+    return "script|$ScriptPath"
+}
+
 function Test-BuildStampCurrent {
     param(
         [Parameter(Mandatory = $true)][string]$StampPath,

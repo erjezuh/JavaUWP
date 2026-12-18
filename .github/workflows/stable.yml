@@ -127,7 +127,15 @@ jobs:
           restore-keys: |
             prebuilt-${{ runner.os }}-
 
-      - name: Prepare build cache
+      # Compiled artefacts (MC.Xbox.exe, GLFW shim, mouse DLL, Java patches,
+      # compat mod). The job cleans staging/build first, so without this the
+      # nightly recompiles everything from scratch even when nothing changed.
+      - name: Restore compiled build outputs
+        uses: ./.github/actions/restore-build-outputs
+        with:
+          cache-version: ${{ env.CACHE_VERSION }}
+
+      - name: Prepare build dependencies
         shell: powershell
         run: .\scripts\setup.ps1
 

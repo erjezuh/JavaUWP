@@ -1,0 +1,67 @@
+name: Restore compiled build outputs
+description: >-
+  Restores the compiled artefacts of build.ps1 with one cache per component, so
+  a change to one component (or to an unrelated script) no longer throws every
+  other compiled artefact away. Every restoration is re-validated by the content
+  stamps that build.ps1 writes next to each output, so an approximate key can
+  never make the build reuse a stale binary: a stamp that does not match simply
+  triggers the normal rebuild.
+
+inputs:
+  cache-version:
+    description: >-
+      Namespace for every cache this action creates. Bump it to retire all
+      compiled-output caches at once (for example after a toolchain change that
+      the stamps cannot see).
+    required: false
+    default: v3
+
+runs:
+  using: composite
+  steps:
+    - name: Restore MC.Xbox.exe
+      uses: actions/cache@v5
+      with:
+        path: staging/build/MC.Xbox
+        key: javauwp-mcxbox-${{ runner.os }}-${{ inputs.cache-version }}-${{ hashFiles('MC.Xbox/**', 'mouse_support/**', 'scripts/common.ps1', 'scripts/config.ps1', 'config/versions.tsv') }}
+        restore-keys: |
+          javauwp-mcxbox-${{ runner.os }}-${{ inputs.cache-version }}-
+
+    - name: Restore GLFW CoreWindow shim
+      uses: actions/cache@v5
+      with:
+        path: staging/build/glfw_shim
+        key: javauwp-glfw-${{ runner.os }}-${{ inputs.cache-version }}-${{ hashFiles('glfw_shim/**', 'mouse_support/mouse_support_api.h', 'scripts/common.ps1') }}
+        restore-keys: |
+          javauwp-glfw-${{ runner.os }}-${{ inputs.cache-version }}-
+
+    - name: Restore mouse support DLL
+      uses: actions/cache@v5
+      with:
+        path: staging/build/mouse_support
+        key: javauwp-mouse-${{ runner.os }}-${{ inputs.cache-version }}-${{ hashFiles('mouse_support/**', 'scripts/common.ps1') }}
+        restore-keys: |
+          javauwp-mouse-${{ runner.os }}-${{ inputs.cache-version }}-
+
+    - name: Restore Java patch jars
+      uses: actions/cache@v5
+      with:
+        path: |
+          staging/build/*.jar
+          staging/build/*.stamp
+          staging/build/java_base_uwp_filesystem_patch_*
+          staging/build/java_zipfs_realpath_patch_*
+          staging/build/java_desktop_uwp_awt_patch_*
+          staging/build/securejarhandler_uwp_patch
+          staging/build/patch-tinyremapper
+        key: javauwp-javapatches-${{ runner.os }}-${{ inputs.cache-version }}-${{ hashFiles('patch/**', 'scripts/common.ps1', 'xbox_security.properties', 'build.ps1') }}
+        restore-keys: |
+          javauwp-javapatches-${{ runner.os }}-${{ inputs.cache-version }}-
+
+    - name: Restore Xbox compatibility mod
+      uses: actions/cache@v5
+      with:
+        path: staging/build/compat_mod
+        key: javauwp-compatmod-${{ runner.os }}-${{ inputs.cache-version }}-${{ hashFiles('compat_mod/**', 'scripts/common.ps1', 'config/versions.tsv') }}
+        restore-keys: |
+          javauwp-compatmod-${{ runner.os }}-${{ inputs.cache-version }}-

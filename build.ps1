@@ -16,7 +16,12 @@ param(
     [switch]$SkipVersionManifests,
     [switch]$SkipVersionCompat,
     [switch]$IncludePrebuiltNeoForgeArtifacts,
-    [switch]$StrictTargets
+    [switch]$StrictTargets,
+    # Splits the pipeline so CI can cache and re-run the stages separately:
+    #   compile - stop after the compiled outputs and Java patches exist
+    #   package - reuse compiled outputs from a restored build directory
+    [ValidateSet("", "all", "compile", "package")]
+    [string]$Phase = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,6 +50,57 @@ function Add-BuildFailure {
     $script:BuildFailures += [pscustomobject]@{ Stage = $Stage; Target = $Target; Reason = $Reason }
     Write-Warning "${Stage} skipped for ${Target}: $Reason"
 }
+
+# Wall clock per build stage. The numbers are printed at the end and appended to
+# the GitHub step summary, so a cache change can be judged on measurements
+# instead of guesswork.
+$script:BuildTimings = New-Object System.Collections.Generic.List[object]
+$script:PhaseClock = [System.Diagnostics.Stopwatch]::StartNew()
+$script:CurrentPhase = ""
+function Enter-BuildPhase {
+    param([Parameter(Mandatory = $true)][string]$Name)
+
+    if ($script:CurrentPhase) {
+        $script:BuildTimings.Add([pscustomobject]@{ Phase = $script:CurrentPhase; Seconds = [Math]::Round($script:PhaseClock.Elapsed.TotalSeconds, 1) })
+        $script:PhaseClock.Restart()
+    }
+    $script:CurrentPhase = $Name
+    Write-Host "--- phase: $Name"
+}
+function Write-BuildTimingSummary {
+    if (-not $script:CurrentPhase) { return }
+    $script:BuildTimings.Add([pscustomobject]@{ Phase = $script:CurrentPhase; Seconds = [Math]::Round($script:PhaseClock.Elapsed.TotalSeconds, 1) })
+    $script:CurrentPhase = ""
+    $script:PhaseClock.Stop()
+
+    $total = [Math]::Round((($script:BuildTimings | Measure-Object -Property Seconds -Sum).Sum), 1)
+    Write-Host ""
+    Write-Host "=== Build timings (seconds) ==="
+    $script:BuildTimings | Format-Table Phase, Seconds -AutoSize | Out-String -Width 120 | Write-Host
+
+    $lines = New-Object System.Collections.Generic.List[string]
+    $lines.Add("### Build timings")
+    $lines.Add("")
+    $lines.Add("| Stage | Seconds |")
+    $lines.Add("| --- | --- |")
+    foreach ($timing in $script:BuildTimings) {
+        $lines.Add("| $($timing.Phase) | $($timing.Seconds) |")
+    }
+    $lines.Add("| **total** | **$total** |")
+    $lines.Add("")
+
+    if ($env:GITHUB_STEP_SUMMARY) {
+        try { $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append } catch { Write-Warning "Could not append to the step summary: $($_.Exception.Message)" }
+    }
+    $notesDir = Join-Path $root $ProjectConfig.NotesDir
+    try {
+        New-Item -ItemType Directory -Force -Path $notesDir | Out-Null
+        [System.IO.File]::WriteAllLines((Join-Path $notesDir "build-timings.txt"), ($script:BuildTimings | ForEach-Object { "$($_.Phase)	$($_.Seconds)" }))
+    } catch {
+        Write-Warning "Could not write build timings: $($_.Exception.Message)"
+    }
+}
+Enter-BuildPhase "preflight"
 
 # capture inherited overrides before applying command line values
 $inheritedMcVersion     = $env:MC_VERSION
@@ -76,6 +132,17 @@ $mouseSupportDll = Join-Path $mouseSupportBuildDir "mouse_support.dll"
 $mouseSupportLib = Join-Path $mouseSupportBuildDir "mouse_support.lib"
 $mcExe = Join-Path $mcBuildDir "MC.Xbox.exe"
 $shimDll = Join-Path $glfwBuildDir "glfw.dll"
+if ($Phase -eq "package") {
+    # A packaging-only run must not silently rebuild: it is meant to reuse the
+    # outputs that -Phase compile produced (locally, or from the CI build cache).
+    foreach ($requiredOutput in @($mcExe, $shimDll, $mouseSupportDll)) {
+        if (-not (Test-Path -LiteralPath $requiredOutput)) {
+            throw "Phase 'package' needs compiled outputs in $buildDir but $requiredOutput is missing. Run -Phase compile first, or use -Phase all."
+        }
+    }
+    Write-Host "Phase package: reusing compiled outputs from $buildDir"
+}
+
 $currentJavaMajor = (@(Import-Csv (Join-Path $root $ProjectConfig.VersionCatalog) -Delimiter "`t" | Where-Object { $_.javaRuntime -eq "current" } | ForEach-Object { Get-MinecraftJavaMajorVersion $_.minecraftVersion }) | Measure-Object -Maximum).Maximum
 $jreSrc = Resolve-JavaHome -MajorVersion ([Math]::Max([int]$currentJavaMajor, [int]$ProjectConfig.JavaRelease))
 $jre21Src = Resolve-JavaHomeExact -MajorVersion 21
@@ -380,50 +447,10 @@ if (-not $SkipStopAppProcesses) {
 
 Ensure-Dir $buildDir, $outDir, $certDir, $mcBuildDir, $glfwBuildDir
 
-Write-Host "=== Generating runtime_config.h ==="
-# Token-substitute MC.Xbox/runtime_config.h.in into the build dir. App.cpp
-# picks it up via the INCLUDE path below. Regenerated every build so the
-# header always matches the currently selected MC version.
-$runtimeConfigTemplate = Join-Path $root "MC.Xbox\runtime_config.h.in"
-$runtimeConfigOutput   = Join-Path $mcBuildDir "runtime_config.h"
-if (-not (Test-Path $runtimeConfigTemplate)) { throw "runtime_config.h.in not found at $runtimeConfigTemplate" }
-$runtimeConfigContent = [System.IO.File]::ReadAllText($runtimeConfigTemplate)
-$runtimeConfigContent = $runtimeConfigContent.Replace('@@MC_VERSION@@',           $ProjectConfig.MinecraftVersion)
-$runtimeConfigContent = $runtimeConfigContent.Replace('@@FABRIC_LOADER_VERSION@@', $ProjectConfig.FabricLoaderVersion)
-$runtimeConfigContent = $runtimeConfigContent.Replace('@@MC_ASSET_INDEX@@',       $ProjectConfig.MinecraftAssetIndex)
-$runtimeConfigContent = $runtimeConfigContent.Replace('@@RELEASE_CHANNEL@@',      $ReleaseChannel)
-if ($runtimeConfigContent -match '@@[A-Z_]+@@') { throw "runtime_config.h still contains unsubstituted tokens after generation: $($Matches[0])" }
-[System.IO.File]::WriteAllText($runtimeConfigOutput, $runtimeConfigContent)
-Write-Host "runtime_config.h written for MC $($ProjectConfig.MinecraftVersion) / fabric-loader $($ProjectConfig.FabricLoaderVersion) / asset index $($ProjectConfig.MinecraftAssetIndex)"
-
+Enter-BuildPhase "compile-native"
 Write-Host "=== Building MC.Xbox.exe ==="
-$mcSources = @(
-    Get-ChildItem (Join-Path $root "MC.Xbox") -Recurse -File -Include *.cpp, *.c, *.h, *.hpp
-    Get-ChildItem (Join-Path $root "mouse_support") -Recurse -File -Include *.cpp, *.h
-) | Select-Object -ExpandProperty FullName
-$mcStampPath = Join-Path $mcBuildDir "MC.Xbox.stamp"
-$mcStamp = New-BuildStamp `
-    -Values @("mc_xbox_exe", $tools.ClExe, $sdkVer, $jreSrc, ($CommonClFlags -join " ")) `
-    -ContentFiles (@($PSCommandPath, $runtimeConfigOutput) + $mcSources)
-$mcNeedsBuild = -not (Test-BuildStampCurrent -StampPath $mcStampPath -Stamp $mcStamp -RequiredOutputs @($mcExe))
-
-if ($mcNeedsBuild) {
-    Push-Location (Join-Path $root "MC.Xbox")
-
-    $env:INCLUDE = "$mcBuildDir;$($tools.MsvcRoot)\include;${sdkRoot}Include\$sdkVer\ucrt;${sdkRoot}Include\$sdkVer\shared;${sdkRoot}Include\$sdkVer\um;${sdkRoot}Include\$sdkVer\winrt;${sdkRoot}Include\$sdkVer\cppwinrt;$jreSrc\include;$jreSrc\include\win32"
-    $env:LIB = "$($tools.MsvcRoot)\lib\x64;${sdkRoot}Lib\$sdkVer\ucrt\x64;${sdkRoot}Lib\$sdkVer\um\x64"
-
-    & $tools.ClExe App.cpp launch\app_globals.cpp common\launcher_common.cpp common\i18n.cpp common\crash_report.cpp mods\mod_defaults.cpp mods\mod_source.cpp mods\curseforge.cpp mods\manual_downloads.cpp mods\modpack_io.cpp mods\world_io.cpp net\http_client.cpp net\update_check.cpp profiles\profiles.cpp net\html_translate.cpp net\remote_file_server.cpp net\web_relay_server.cpp auth\minecraft_auth.cpp ui\launcher_ui.cpp ui\launcher_mouse.cpp ui\mods_ui_globals.cpp mods\mods_browser.cpp launch\runtime_manager.cpp launch\minecraft_launch.cpp launch\launch_internal.cpp launch\loaders\loader_common.cpp launch\loaders\loader.cpp launch\loaders\fabric.cpp launch\loaders\neoforge.cpp launch\loaders\forge.cpp launch\loaders\cleanroom.cpp telemetry\telemetry.cpp telemetry\crash_fingerprint.cpp telemetry\crash_parse.cpp telemetry\compat_feed.cpp third_party\miniz\miniz.c /std:c++17 /EHsc $CommonClFlags /O2 /GL /Gw /MP /arch:AVX2 /DNDEBUG /D_UNICODE /DUNICODE /D_WIN32_WINNT=0x0A00 /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS /DMINIZ_NO_STDIO /DMINIZ_NO_TIME /I. /Icommon /Inet /Iauth /Iui /Imods /Iprofiles /Ilaunch /Ilaunch\loaders /Itelemetry /I..\mouse_support /Fo"$mcBuildDir\" `
-        /DWINAPI_FAMILY=WINAPI_FAMILY_APP `
-        /link /LTCG /SUBSYSTEM:WINDOWS /ENTRY:wWinMainCRTStartup /MACHINE:X64 `
-        /OUT:"$mcExe" kernel32.lib shell32.lib runtimeobject.lib windowsapp.lib ole32.lib oleaut32.lib d2d1.lib dwrite.lib d3d11.lib dxgi.lib windowscodecs.lib winhttp.lib bcrypt.lib ws2_32.lib
-    if ($LASTEXITCODE -ne 0) { throw "Compile failed" }
-    Pop-Location
-    Set-BuildStamp -StampPath $mcStampPath -Stamp $mcStamp
-    Write-Host "MC.Xbox.exe built"
-} else {
-    Write-Host "MC.Xbox.exe up to date, skipping compile."
-}
+& (Join-Path $root "MC.Xbox\build_mcxbox.ps1") -OutputDir $mcBuildDir -JavaHome $jreSrc -ReleaseChannel $ReleaseChannel
+if (-not (Test-Path $mcExe)) { throw "MC.Xbox.exe missing after build: $mcExe" }
 
 Write-Host "=== Building mouse support DLL ==="
 & (Join-Path $root "mouse_support\build_mouse_support.ps1") -OutputDir $mouseSupportBuildDir
@@ -438,6 +465,7 @@ Write-Host "=== Building Xbox compatibility mod ==="
 
 # Minecraft controller mod intentionally omitted; Xbox controller navigation remains in the launcher UI.
 
+Enter-BuildPhase "stage-package"
 Write-Host "=== Assembling PackageContent ==="
 Remove-Item -Recurse -Force $pkg -ErrorAction SilentlyContinue
 Ensure-Dir (Join-Path $pkg "Assets")
@@ -560,8 +588,8 @@ function Ensure-TinyRemapperJar {
     $tinyPatchSources = @("FileSystemReference.java", "FileSystemHandler.java", "OutputConsumerPath.java" | ForEach-Object { Join-Path $root "patch\$_" })
     $tinyStampPath = Join-Path $buildDir "patch-tinyremapper\$TinyRemapperVersion.stamp"
     $tinyStamp = New-BuildStamp `
-        -Values @("tinyremapper_patch", $TinyRemapperVersion, $java) `
-        -ContentFiles (@($PSCommandPath) + $tinyPatchSources) `
+        -Values @("tinyremapper_patch", $TinyRemapperVersion, $java, (Get-FunctionBuildFingerprint -FunctionName "Ensure-TinyRemapperJar" -ScriptPath $PSCommandPath)) `
+        -ContentFiles (@($tinyPatchSources)) `
         -DependencyFiles @($tinySrc)
 
     if (-not (Test-BuildStampCurrent -StampPath $tinyStampPath -Stamp $tinyStamp -RequiredOutputs @($patchedTiny))) {
@@ -676,6 +704,7 @@ foreach ($name in @("banditvault-xbox-compat-1.0.0.jar")) {
     Copy-Item -LiteralPath $source -Destination (Join-Path $pkg "runtime\bundled-mods\$name") -Force
 }
 
+Enter-BuildPhase "stage-runtime"
 Write-Host "Copying natives..."
 Copy-Item (Join-Path $nativesSourceDir "*.dll") (Join-Path $pkg "natives\")
 
@@ -824,6 +853,26 @@ if (Test-Path $screenshotSource) {
     Write-Host "Copied menu screenshot assets from $screenshotSource"
 }
 
+function Get-JrePackageSignature {
+    param(
+        [Parameter(Mandatory = $true)][string]$JavaHome,
+        [Parameter(Mandatory = $true)][string]$PackageRelativeDir,
+        [Parameter(Mandatory = $true)][string]$SecurityPropertiesPath
+    )
+
+    # A jre is thousands of files, so hashing it is not worth it. The jdk release
+    # file identifies the runtime build, and the security properties are the only
+    # file this build injects.
+    $releaseFile = Join-Path $JavaHome "release"
+    $release = if (Test-Path -LiteralPath $releaseFile) {
+        (Get-FileHash -LiteralPath $releaseFile -Algorithm SHA256).Hash
+    } else {
+        $JavaHome.ToLowerInvariant()
+    }
+    $properties = (Get-FileHash -LiteralPath $SecurityPropertiesPath -Algorithm SHA256).Hash
+    return "$PackageRelativeDir|$release|$properties"
+}
+
 function Copy-PackagedJre {
     param(
         [Parameter(Mandatory = $true)][string]$JavaHome,
@@ -832,13 +881,40 @@ function Copy-PackagedJre {
     )
 
     $dest = Join-Path $pkg $PackageRelativeDir
+    $signature = Get-JrePackageSignature -JavaHome $JavaHome -PackageRelativeDir $PackageRelativeDir -SecurityPropertiesPath $SecurityPropertiesPath
+    $stampPath = Join-Path $dest ".bandit-jre-signature"
+
+    if ((Test-Path -LiteralPath $stampPath) -and (Test-Path -LiteralPath (Join-Path $dest "bin"))) {
+        $existing = (Get-Content -LiteralPath $stampPath -Raw).Trim()
+        if ($existing -eq $signature) {
+            Write-Host "JRE ($PackageRelativeDir) unchanged, keeping the staged copy"
+            return
+        }
+    }
+
     Write-Host "Copying JRE ($PackageRelativeDir)..."
     Write-Host "JRE source: $JavaHome"
-    Copy-Item -Recurse $JavaHome $dest
-    # jmods is jlink input, nothing at runtime opens it, and it is about 80 MB of every packaged jre
-    $jmods = Join-Path $dest "jmods"
-    if (Test-Path $jmods) { Remove-Item -Recurse -Force $jmods }
-    Copy-Item $SecurityPropertiesPath (Join-Path $dest "conf\security\xbox.properties") -Force
+
+    # robocopy copies a jre an order of magnitude faster than Copy-Item -Recurse
+    # (thousands of tiny files), and /XD jmods skips jlink input that nothing at
+    # runtime opens and that used to be copied only to be deleted again.
+    $robocopy = Join-Path $env:SystemRoot "System32\robocopy.exe"
+    if (Test-Path -LiteralPath $robocopy) {
+        # /PURGE mirrors the tree, so a jdk upgrade cannot leave files from the
+        # previous runtime behind inside the package.
+        & $robocopy $JavaHome $dest /E /PURGE /MT:8 /NFL /NDL /NJH /NJS /NP /XD (Join-Path $JavaHome "jmods") | Out-Null
+        # robocopy treats 0..7 as success (1 means files were copied)
+        if ($LASTEXITCODE -ge 8) { throw "robocopy failed for $JavaHome -> $dest (exit code $LASTEXITCODE)" }
+    } else {
+        Copy-Item -Recurse $JavaHome $dest
+        $jmods = Join-Path $dest "jmods"
+        if (Test-Path $jmods) { Remove-Item -Recurse -Force $jmods }
+    }
+
+    $securityDir = Join-Path $dest "conf\security"
+    New-Item -ItemType Directory -Force -Path $securityDir | Out-Null
+    Copy-Item $SecurityPropertiesPath (Join-Path $securityDir "xbox.properties") -Force
+    Set-Content -LiteralPath $stampPath -Value $signature -NoNewline -Encoding ascii
 }
 
 function Build-JavaBaseUwpFilesystemPatch {
@@ -857,8 +933,8 @@ function Build-JavaBaseUwpFilesystemPatch {
     $cacheJar = Join-Path $buildDir "$WorkName.jar"
     $stampPath = Join-Path $buildDir "$WorkName.stamp"
     $stamp = New-BuildStamp `
-        -Values @("java_base_uwp_filesystem_patch", $JavaHome) `
-        -ContentFiles @($PSCommandPath, (Join-Path $JavaHome "release")) `
+        -Values @("java_base_uwp_filesystem_patch", $JavaHome, (Get-FunctionBuildFingerprint -FunctionName "Build-JavaBaseUwpFilesystemPatch" -ScriptPath $PSCommandPath)) `
+        -ContentFiles @((Join-Path $JavaHome "release")) `
         -ImmutableFiles @($srcZip)
     if (Test-BuildStampCurrent -StampPath $stampPath -Stamp $stamp -RequiredOutputs @($cacheJar)) {
         Copy-Item $cacheJar $OutputJar -Force
@@ -1047,8 +1123,8 @@ function Build-JavaZipfsRealpathPatch {
     $cacheJar = Join-Path $buildDir "$WorkName.jar"
     $stampPath = Join-Path $buildDir "$WorkName.stamp"
     $stamp = New-BuildStamp `
-        -Values @("java_zipfs_realpath_patch", $JavaHome) `
-        -ContentFiles @($PSCommandPath, (Join-Path $JavaHome "release")) `
+        -Values @("java_zipfs_realpath_patch", $JavaHome, (Get-FunctionBuildFingerprint -FunctionName "Build-JavaZipfsRealpathPatch" -ScriptPath $PSCommandPath)) `
+        -ContentFiles @((Join-Path $JavaHome "release")) `
         -ImmutableFiles @($srcZip)
     if (Test-BuildStampCurrent -StampPath $stampPath -Stamp $stamp -RequiredOutputs @($cacheJar)) {
         Copy-Item $cacheJar $OutputJar -Force
@@ -1142,8 +1218,8 @@ function Build-JavaDesktopUwpAwtPatch {
     $cacheJar = Join-Path $buildDir "$WorkName.jar"
     $stampPath = Join-Path $buildDir "$WorkName.stamp"
     $stamp = New-BuildStamp `
-        -Values @("java_desktop_uwp_awt_patch", $JavaHome) `
-        -ContentFiles @($PSCommandPath, (Join-Path $JavaHome "release")) `
+        -Values @("java_desktop_uwp_awt_patch", $JavaHome, (Get-FunctionBuildFingerprint -FunctionName "Build-JavaDesktopUwpAwtPatch" -ScriptPath $PSCommandPath)) `
+        -ContentFiles @((Join-Path $JavaHome "release")) `
         -ImmutableFiles @($srcZip)
     if (Test-BuildStampCurrent -StampPath $stampPath -Stamp $stamp -RequiredOutputs @($cacheJar)) {
         Copy-Item $cacheJar $OutputJar -Force
@@ -1240,8 +1316,8 @@ function Build-SecureJarHandlerUwpPatch {
     $cacheJar = Join-Path $buildDir "securejarhandler_uwp_patch\$Version.jar"
     $stampPath = Join-Path $buildDir "securejarhandler_uwp_patch\$Version.stamp"
     $stamp = New-BuildStamp `
-        -Values @("securejarhandler_uwp_patch", $Version, $JavaHome) `
-        -ContentFiles (@($PSCommandPath) + $patchSources) `
+        -Values @("securejarhandler_uwp_patch", $Version, $JavaHome, (Get-FunctionBuildFingerprint -FunctionName "Build-SecureJarHandlerUwpPatch" -ScriptPath $PSCommandPath)) `
+        -ContentFiles (@($patchSources)) `
         -DependencyFiles @($secureJar)
     if (Test-BuildStampCurrent -StampPath $stampPath -Stamp $stamp -RequiredOutputs @($cacheJar)) {
         Copy-Item $cacheJar $OutputJar -Force
@@ -1264,14 +1340,21 @@ function Build-SecureJarHandlerUwpPatch {
     Write-Host "securejarhandler UWP patch: $OutputJar"
 }
 
+Enter-BuildPhase "stage-jre"
 Write-Host "Copying JRE..."
 $xboxSecurityProperties = Join-Path $root "xbox_security.properties"
 Copy-Item $xboxSecurityProperties (Join-Path $pkg "xbox_security.properties") -Force
-Copy-PackagedJre -JavaHome $jreSrc -PackageRelativeDir "jre" -SecurityPropertiesPath $xboxSecurityProperties
-Copy-PackagedJre -JavaHome $jre21Src -PackageRelativeDir "jre21" -SecurityPropertiesPath $xboxSecurityProperties
+# -Phase compile stops before the (slow) runtime copies; the packaging run redoes
+# them against the same cached inputs.
+if ($Phase -ne "compile") {
+    Copy-PackagedJre -JavaHome $jreSrc -PackageRelativeDir "jre" -SecurityPropertiesPath $xboxSecurityProperties
+    Copy-PackagedJre -JavaHome $jre21Src -PackageRelativeDir "jre21" -SecurityPropertiesPath $xboxSecurityProperties
+}
 try {
     $jre17Src = Resolve-JavaHomeExact -MajorVersion 17
-    Copy-PackagedJre -JavaHome $jre17Src -PackageRelativeDir "jre17" -SecurityPropertiesPath $xboxSecurityProperties
+    if ($Phase -ne "compile") {
+        Copy-PackagedJre -JavaHome $jre17Src -PackageRelativeDir "jre17" -SecurityPropertiesPath $xboxSecurityProperties
+    }
     Build-JavaBaseUwpFilesystemPatch -JavaHome $jre17Src -OutputJar (Join-Path $pkg "java-base-uwp-filesystem-17.jar") -WorkName "java_base_uwp_filesystem_patch_17"
     Build-JavaZipfsRealpathPatch -JavaHome $jre17Src -OutputJar (Join-Path $pkg "java-zipfs-realpath-17.jar") -WorkName "java_zipfs_realpath_patch_17"
     Build-JavaDesktopUwpAwtPatch -JavaHome $jre17Src -OutputJar (Join-Path $pkg "java-desktop-uwp-awt-17.jar") -WorkName "java_desktop_uwp_awt_patch_17"
@@ -1279,6 +1362,7 @@ try {
 } catch {
     Add-BuildFailure -Stage "Java 17 JRE" -Target "javaRuntime=java17 targets" -Reason "$($_.Exception.Message). Needs JDK 17 on the build machine."
 }
+Enter-BuildPhase "java-patches"
 Build-JavaBaseUwpFilesystemPatch -JavaHome $jreSrc -OutputJar (Join-Path $pkg "java-base-uwp-filesystem.jar") -WorkName "java_base_uwp_filesystem_patch_current"
 Build-JavaBaseUwpFilesystemPatch -JavaHome $jre21Src -OutputJar (Join-Path $pkg "java-base-uwp-filesystem-21.jar") -WorkName "java_base_uwp_filesystem_patch_21"
 Build-JavaZipfsRealpathPatch -JavaHome $jreSrc -OutputJar (Join-Path $pkg "java-zipfs-realpath.jar") -WorkName "java_zipfs_realpath_patch_current"
@@ -1287,6 +1371,14 @@ Build-JavaDesktopUwpAwtPatch -JavaHome $jreSrc -OutputJar (Join-Path $pkg "java-
 Build-JavaDesktopUwpAwtPatch -JavaHome $jre21Src -OutputJar (Join-Path $pkg "java-desktop-uwp-awt-21.jar") -WorkName "java_desktop_uwp_awt_patch_21"
 Build-SecureJarHandlerUwpPatch -JavaHome $jre21Src -Version "3.0.8" -OutputJar (Join-Path $pkg "securejarhandler-uwp-patch.jar")
 
+if ($Phase -eq "compile") {
+    Write-BuildTimingSummary
+    Write-Host ""
+    Write-Host "Phase compile complete. Compiled outputs and Java patch jars are in $buildDir"
+    exit 0
+}
+
+Enter-BuildPhase "stage-assets"
 Write-Host "Copying UWP tile assets..."
 $appxAssetSource = Join-Path $root "MC.Xbox\Assets\appx"
 $appxAssetNames = @("StoreLogo.png", "Square44x44Logo.png", "Square150x150Logo.png", "Wide310x150Logo.png", "SplashScreen.png")
@@ -1296,6 +1388,7 @@ foreach ($name in $appxAssetNames) {
     Copy-Item -Force $source (Join-Path $pkg "Assets\$name")
 }
 
+Enter-BuildPhase "pack-appx"
 Write-Host "=== Packaging ==="
 
 # One certificate, one Publisher, every build. See scripts/appx-signing.ps1.
@@ -1371,6 +1464,8 @@ if (-not $KeepStaging) {
     Remove-Item -Recurse -Force $pkg -ErrorAction SilentlyContinue
     Write-Host "Removed staging package directory"
 }
+
+Write-BuildTimingSummary
 
 Write-Host ""
 Write-Host "=== Done ==="

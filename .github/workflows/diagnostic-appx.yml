@@ -7,6 +7,7 @@ on:
       - diagnostic/forgerust-tmp-write-check
     paths:
       - ".github/workflows/diagnostic-appx.yml"
+      - ".github/actions/**"
       - "MC.Xbox/**"
       - "glfw_shim/**"
       - "compat_mod/**"
@@ -27,6 +28,11 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  # Bump to retire the compiled-output caches; the content stamps in build.ps1
+  # keep validating whatever a cache hands back.
+  CACHE_VERSION: v3
 
 jobs:
   build:
@@ -108,17 +114,24 @@ jobs:
           "APPX_FILE=BanditLauncher_$version.appx" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Write-Host "Diagnostic APPX version: $version"
 
-      - name: Restore build and dependency cache
-        uses: actions/cache@v4
+      # Downloaded game files, libraries, assets, natives and tools: one cache,
+      # keyed only by the files that decide what is downloaded or derived.
+      - name: Restore dependency cache
+        uses: actions/cache@v5
         with:
-          path: |
-            staging/cache
-            staging/build
-          key: javauwp-${{ runner.os }}-${{ hashFiles('config/**', 'scripts/**', 'MC.Xbox/**', 'glfw_shim/**', 'compat_mod/**', 'controller_mod/**', 'mouse_support/**', 'patch/**', 'mesa-runtime/**', 'build.ps1') }}
+          path: staging/cache
+          key: javauwp-deps-${{ runner.os }}-${{ env.CACHE_VERSION }}-${{ hashFiles('config/**', 'scripts/config.ps1', 'scripts/common.ps1', 'scripts/setup.ps1', 'scripts/download-assets.ps1', 'scripts/download-libs.ps1', 'scripts/new-download-manifest.ps1', 'scripts/prepare-forge-patched-client.ps1', 'scripts/gen-neoforge-artifacts.ps1', 'patch/**') }}
           restore-keys: |
-            javauwp-${{ runner.os }}-
+            javauwp-deps-${{ runner.os }}-${{ env.CACHE_VERSION }}-
 
-      - name: Prepare build cache
+      # Compiled artefacts, one cache per component (MC.Xbox.exe, the GLFW shim,
+      # the mouse DLL, the Java patches, the compat mod).
+      - name: Restore compiled build outputs
+        uses: ./.github/actions/restore-build-outputs
+        with:
+          cache-version: ${{ env.CACHE_VERSION }}
+
+      - name: Prepare build dependencies
         shell: powershell
         run: .\scripts\setup.ps1
 
