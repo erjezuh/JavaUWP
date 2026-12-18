@@ -13,6 +13,10 @@ param(
     [string]$ExpectedPublisher,
     [string]$ExpectedVersion,
     [string]$ExpectedArchitecture = "x64",
+    # Pins the package family name, which is what decides whether an install
+    # updates the existing app or replaces it with a stranger that cannot see its
+    # LocalState.
+    [string]$ExpectedPackageFamilyName,
     [switch]$SkipUnpack
 )
 
@@ -97,6 +101,9 @@ if (-not $SkipUnpack) {
         }
         if ($ExpectedVersion) { Assert-Check ($version -eq $ExpectedVersion) "package version is $ExpectedVersion" }
         if ($ExpectedArchitecture) { Assert-Check ($architecture -eq $ExpectedArchitecture) "processor architecture is $ExpectedArchitecture" }
+        if ($ExpectedPackageFamilyName) {
+            Assert-Check ($family -eq $ExpectedPackageFamilyName) "package family name is $ExpectedPackageFamilyName"
+        }
 
         $versionParts = $version -split '\.'
         Assert-Check ($versionParts.Count -eq 4) "package version has four numeric fields"

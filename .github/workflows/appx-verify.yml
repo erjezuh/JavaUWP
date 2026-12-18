@@ -246,7 +246,8 @@ jobs:
               -ExpectedName "BanditVault.Launcher" `
               -ExpectedPublisher "CN=BanditVault" `
               -ExpectedVersion $env:APPX_VERSION `
-              -ExpectedArchitecture x64
+              -ExpectedArchitecture x64 `
+              -ExpectedPackageFamilyName "BanditVault.Launcher_r9d4qta1rpjdr"
           } catch {
             Write-Host "::error title=APPX validation::$($_.Exception.Message)"
             exit 1
@@ -279,7 +280,8 @@ jobs:
               -ExpectedName "Microsoft.MicrosoftEdge" `
               -ExpectedPublisher "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" `
               -ExpectedVersion $env:APPX_VERSION `
-              -ExpectedArchitecture x64
+              -ExpectedArchitecture x64 `
+              -ExpectedPackageFamilyName "Microsoft.MicrosoftEdge_8wekyb3d8bbwe"
           } catch {
             Write-Host "::error title=Edge APPX validation::$($_.Exception.Message)"
             exit 1

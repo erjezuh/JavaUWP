@@ -33,6 +33,10 @@ Two independent gates decide whether a physical mouse reaches a UWP app on Xbox.
 The experiment in gate 2 is to install the app under the identity of a package
 that Microsoft does allow: Microsoft Edge.
 
+Both family names are asserted by `scripts/validate-appx-package.ps1` in CI
+(`-ExpectedPackageFamilyName`), so the identity cannot drift without the build
+failing.
+
 ## What the spoof is and is not
 
 - The identifier behind the allowlist is assumed to be the **package family
