@@ -66,6 +66,15 @@ function Enter-BuildPhase {
     }
     $script:CurrentPhase = $Name
     Write-Host "--- phase: $Name"
+    # Survives the process, so a failed CI run can report where it stopped even
+    # when its log is not downloadable.
+    try {
+        $notes = Join-Path $PSScriptRoot "staging\notes"
+        New-Item -ItemType Directory -Force -Path $notes | Out-Null
+        Set-Content -LiteralPath (Join-Path $notes "current-phase.txt") -Value $Name -Encoding ascii
+    } catch {
+        Write-Verbose "Could not record the build phase: $($_.Exception.Message)"
+    }
 }
 function Write-BuildTimingSummary {
     if (-not $script:CurrentPhase) { return }
