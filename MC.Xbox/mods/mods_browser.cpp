@@ -2495,7 +2495,9 @@ void ShowModsPage(
                 const float my = launcherMouse.Y();
                 const int hid = renderer->HitTest(mx, my);
                 const bool firstObservation = lastMouseX < -90000.0f;
-                const bool moved = !firstObservation &&
+                // Treat the first mouse sample as movement so a cursor that is
+                // already resting over a control when the page opens gets hover focus.
+                const bool moved = firstObservation ||
                     (mx - lastMouseX > 0.5f || lastMouseX - mx > 0.5f ||
                      my - lastMouseY > 0.5f || lastMouseY - my > 0.5f);
                 const bool clicked = launcherMouse.TakeClick();
