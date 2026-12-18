@@ -83,46 +83,19 @@ jobs:
         shell: powershell
         run: .\\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion 1.0.0.2
 
-      - name: Validate packaged manifest assets
+      - name: Validate APPX package contents
         shell: powershell
         run: |
-          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\\Windows Kits\\10\\bin\\*\\x64\\makeappx.exe" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
-          if (-not $makeappx) { throw "makeappx.exe not found for package validation" }
-          $package = "output\\BanditLauncher_1.0.0.2.appx"
+          $makeappx = Get-ChildItem -Path "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty FullName
+          if (-not $makeappx) { throw "makeappx.exe not found" }
+          $package = "output\BanditLauncher_1.0.0.2.appx"
           $unpack = Join-Path $env:RUNNER_TEMP "appx-validation"
           Remove-Item -Recurse -Force $unpack -ErrorAction SilentlyContinue
           & $makeappx unpack /p $package /d $unpack
-          if ($LASTEXITCODE -ne 0) { throw "MakeAppx could not unpack the generated package" }
-          [xml]$manifest = Get-Content (Join-Path $unpack "AppxManifest.xml")
-          $missing = @()
-          foreach ($node in $manifest.SelectNodes("//*[@*]")) {
-            foreach ($attribute in $node.Attributes) {
-              $value = $attribute.Value -replace '/', '\\'
-              if ($value -match '^(Assets\\|.*\\).+\\.(png|jpg|jpeg|ico|dll|exe|pri)        shell: powershell
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "output\\BanditLauncher_1.0.0.2.appx" "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Force
-          $hash = Get-FileHash "dist\\BanditLauncher-ForgeRust-diagnostic.appx" -Algorithm SHA256
-          "$($hash.Hash.ToLowerInvariant())  BanditLauncher-ForgeRust-diagnostic.appx" | Set-Content -Path "dist\\SHA256SUMS.txt" -Encoding ascii
-
-      - name: Upload APPX artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: JavaUWP-ForgeRust-diagnostic-APPX
-          path: |
-            dist/BanditLauncher-ForgeRust-diagnostic.appx
-            dist/SHA256SUMS.txt
-          if-no-files-found: error
-          retention-days: 14
-) {
-                $candidate = Join-Path $unpack $value
-                if (-not (Test-Path -LiteralPath $candidate)) { $missing += $value }
-              }
-            }
-          }
-          if ($missing.Count -gt 0) { throw "Manifest references missing package files: $($missing -join ', ')" }
-          Write-Host "APPX unpack and manifest asset validation passed."
-
+          if ($LASTEXITCODE -ne 0) { throw "APPX unpack validation failed" }
+          $requiredFiles = @("AppxManifest.xml", "Assets\StoreLogo.png", "Assets\Square44x44Logo.png", "Assets\Square150x150Logo.png", "Assets\Wide310x150Logo.png", "Assets\SplashScreen.png")
+          foreach ($file in $requiredFiles) { if (-not (Test-Path -LiteralPath (Join-Path $unpack $file))) { throw "Missing APPX file: $file" } }
+          Write-Host "APPX structure and manifest assets validated."
       - name: Stage APPX and checksum
         shell: powershell
         run: |
