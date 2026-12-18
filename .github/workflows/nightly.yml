@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - diagnostic/forgerust-tmp-write-check
     paths:
       - ".github/workflows/nightly.yml"
       - "MC.Xbox/**"
