@@ -42,7 +42,7 @@ minecraftVersion	displayName	loader	loaderVersion	javaRuntime	supportLevel	contr
 1.21.2	1.21.2 NeoForge	neoforge	21.2.1-beta	java21	experimental	none	Xbox compatibility only; no Minecraft controller mod
 1.21.1	1.21.1 Fabric	fabric	0.19.5	java21	experimental	none	Xbox compatibility only; no Minecraft controller mod
 1.21.1	1.21.1 Forge	forge	52.1.16	java21	experimental	none	Xbox compatibility only; no Minecraft controller mod
-1.21.1	1.21.1 NeoForge	neoforge	21.1.250	java21	experimental	none	Xbox compatibility only; no Minecraft controller mod
+1.21.1	1.21.1 NeoForge	neoforge	21.1.268	java21	experimental	none	Xbox compatibility only; no Minecraft controller mod
 1.21	1.21 Fabric	fabric	0.19.5	java21	experimental	none	Xbox compatibility only; no Minecraft controller mod
 1.21	1.21 Forge	forge	51.0.33	java21	experimental	none	Xbox compatibility only; no Minecraft controller mod
 1.21	1.21 NeoForge	neoforge	21.0.167	java21	experimental	none	Xbox compatibility only; no Minecraft controller mod
