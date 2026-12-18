@@ -180,21 +180,29 @@ jobs:
       - name: Build APPX
         shell: powershell
         run: |
+          # A transcript captures stdout, stderr and Write-Host without merging the
+          # streams, which would turn every native stderr line (cl.exe, javac) into
+          # a terminating error.
           $logFile = Join-Path $env:RUNNER_TEMP "build-appx.log"
           $failed = $false
+          $LASTEXITCODE = 0
+          Start-Transcript -Path $logFile -Force | Out-Null
           try {
-            .\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion $env:APPX_VERSION -Phase $env:BUILD_PHASE *>&1 |
-              Tee-Object -FilePath $logFile
+            .\build.ps1 -SkipStopAppProcesses -ReleaseChannel nightly -AppxVersion $env:APPX_VERSION -Phase $env:BUILD_PHASE
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
           } catch {
             $failed = $true
-            ($_ | Out-String) | Tee-Object -FilePath $logFile -Append
+            Write-Host ($_ | Out-String)
+            Write-Host ($_.ScriptStackTrace)
+          } finally {
+            Stop-Transcript | Out-Null
           }
-          if ($failed -or $LASTEXITCODE) {
+          if ($failed) {
             $phaseFile = "staging\notes\current-phase.txt"
             if (Test-Path $phaseFile) {
               Write-Host "::error title=Build APPX phase::$((Get-Content $phaseFile -Raw).Trim())"
             }
-            foreach ($line in @(Get-Content $logFile -ErrorAction SilentlyContinue | Select-Object -Last 12)) {
+            foreach ($line in @(Get-Content $logFile -ErrorAction SilentlyContinue | Select-Object -Last 15)) {
               if ($line -and $line.Trim()) { Write-Host "::error title=Build APPX log::$($line.Trim())" }
             }
             exit 1
