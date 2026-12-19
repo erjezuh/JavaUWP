@@ -200,11 +200,21 @@ bool InstallModpackFromFile(
             const JsonObject deps = pack.GetNamedObject(L"dependencies");
             const std::wstring packMinecraft = deps.GetNamedString(L"minecraft", L"");
             packTarget.minecraftVersion = packMinecraft;
-            static const wchar_t* const kLoaderKeys[] = { L"neoforge", L"forge", L"fabric-loader", L"quilt-loader" };
-            for (const wchar_t* key : kLoaderKeys) {
-                if (!deps.HasKey(key)) continue;
-                const std::wstring version = deps.GetNamedString(key, L"");
-                TakePackLoader(packTarget, ModrinthDependencyLoaderKey(key), version, profileFamily);
+            if (deps.HasKey(L"neoforge")) {
+                const std::wstring neoforgeVersion = deps.GetNamedString(L"neoforge", L"");
+                TakePackLoader(packTarget, std::wstring(L"neoforge"), neoforgeVersion, profileFamily);
+            }
+            if (deps.HasKey(L"forge")) {
+                const std::wstring forgeVersion = deps.GetNamedString(L"forge", L"");
+                TakePackLoader(packTarget, std::wstring(L"forge"), forgeVersion, profileFamily);
+            }
+            if (deps.HasKey(L"fabric-loader")) {
+                const std::wstring fabricVersion = deps.GetNamedString(L"fabric-loader", L"");
+                TakePackLoader(packTarget, std::wstring(L"fabric-loader"), fabricVersion, profileFamily);
+            }
+            if (deps.HasKey(L"quilt-loader")) {
+                const std::wstring quiltVersion = deps.GetNamedString(L"quilt-loader", L"");
+                TakePackLoader(packTarget, std::wstring(L"quilt-loader"), quiltVersion, profileFamily);
             }
         } else {
             const JsonObject pack = JsonObject::Parse(winrt::to_hstring(manifestJson));
@@ -212,17 +222,17 @@ bool InstallModpackFromFile(
             const std::wstring packMinecraft = mc.GetNamedString(L"version", L"");
             packTarget.minecraftVersion = packMinecraft;
             const JsonArray loaders = mc.GetNamedArray(L"modLoaders");
-            for (uint32_t i = 0; loaders && i < loaders.Size(); ++i) {
-                if (loaders.GetAt(i).ValueType() != JsonValueType::Object) continue;
-                const JsonObject entry = loaders.GetAt(i).GetObject();
+            const uint32_t loaderCount = loaders ? loaders.Size() : 0;
+            for (uint32_t i = 0; i < loaderCount; ++i) {
+                auto v = loaders.GetAt(i);
+                if (v.ValueType() != JsonValueType::Object) continue;
                 // CurseForge ids look like "neoforge-21.1.72" or "forge-47.2.0"
-                const std::wstring id = entry.GetNamedString(L"id", L"");
+                const std::wstring id = v.GetObject().GetNamedString(L"id", L"");
                 if (id.empty()) continue;
                 const size_t dash = id.find(L'-');
-                const std::wstring family = ModrinthDependencyLoaderKey(
-                    dash == std::wstring::npos ? id : id.substr(0, dash));
-                const std::wstring version = dash == std::wstring::npos ? std::wstring() : id.substr(dash + 1);
-                TakePackLoader(packTarget, family, version, profileFamily);
+                if (dash == std::wstring::npos) continue;
+                const std::wstring family = ModrinthDependencyLoaderKey(id.substr(0, dash));
+                TakePackLoader(packTarget, family, id.substr(dash + 1), profileFamily);
             }
         }
     } catch (...) { mz_zip_reader_end(&zip); error = Tr(L"Pack target metadata missing or invalid"); return false; }
@@ -237,11 +247,13 @@ bool InstallModpackFromFile(
     }
     if (packTarget.namesLoader && !packTarget.loaderFamily.empty() && packTarget.loaderFamily != profileFamily) {
         mz_zip_reader_end(&zip);
-        error = profileFamily.empty()
-            ? TrFormat(L"Pack needs {0} and this profile has no mod loader. Create a {0} profile for it.",
-                { LoaderDisplayName(packTarget.loaderFamily) })
-            : TrFormat(L"Pack needs {0} and this profile runs {1}. Create a {0} profile for it.",
+        if (profileFamily.empty()) {
+            error = TrFormat(L"Pack needs {0} and this profile has no mod loader. Create a {0} profile for it.",
+                { LoaderDisplayName(packTarget.loaderFamily) });
+        } else {
+            error = TrFormat(L"Pack needs {0} and this profile runs {1}. Create a {0} profile for it.",
                 { LoaderDisplayName(packTarget.loaderFamily), LoaderDisplayName(profileFamily) });
+        }
         return false;
     }
     std::wstring targetNote;
