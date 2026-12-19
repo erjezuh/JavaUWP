@@ -415,7 +415,6 @@ static ComPtr<CoreWindowPointerHandler> g_pointerWheelHandler;
 static EventRegistrationToken g_pointerWheelToken = {};
 static bool g_raw_mouse_motion = false;
 static bool g_mouse_active_latched = false;
-static const DWORD kMouseCompanionTimeoutMs = 3000;
 static const ULONGLONG kDisplayScaleCacheMs = 500;
 static volatile LONG g_processing_events = 0;
 static int g_process_events_error_log_count = 0;
@@ -2145,9 +2144,14 @@ static bool AnyMouseButtonDown() {
     return false;
 }
 static bool MouseCompanionActive() {
-    const unsigned int last = MouseSupport_LastActivityTickMs();
-    if (last == 0) return false;
-    return (DWORD)(GetTickCount() - (DWORD)last) <= kMouseCompanionTimeoutMs;
+    // This gate is about a mouse being present, not about how recently it moved.
+    // With the old three second window the shim stopped sending cursor positions
+    // and button events after a short pause, Minecraft reacted to a silent mouse
+    // by dropping the grab, and the next click was needed to take it back.
+    static bool everSeen = false;
+    if (!everSeen && MouseSupport_LastActivityTickMs() != 0) everSeen = true;
+    if (!everSeen && MouseSupport_NativeMouseAvailable() != 0) everSeen = true;
+    return everSeen;
 }
 static void FlushMouseButtonsForDeactivate() {
     for (int i = 0; i < (int)sizeof(g_mouse_state); ++i) {
@@ -2351,10 +2355,11 @@ static void HandlePointerEvent(IPointerEventArgs* args, PointerDispatchKind kind
     double y = g_cursor_y;
     ComPtr<ABI::Windows::UI::Input::IPointerPointProperties> props;
     const bool hasPoint = ReadPointerEvent(args, &x, &y, &props);
-    if (hasPoint && !g_cursorDisabled) {
-        // Absolute pointer positions only drive the menu cursor. While the game
-        // holds GLFW_CURSOR_DISABLED it is the relative deltas that must reach
-        // Minecraft, otherwise every pointer move teleports the camera.
+    if (hasPoint && !g_cursorDisabled && !MouseCompanionActive()) {
+        // Absolute pointer positions only drive the menu cursor when nothing else
+        // does. With a mouse the position the shell reports is not where the
+        // launcher cursor is, so following it threw the cursor across the screen
+        // on every click; the relative deltas already move it.
         DispatchMouseWindowAbsolute(x, y);
     } else if (!hasPoint && kind == PointerDispatchEnter) {
         DispatchCursorEnter(true);
@@ -2413,8 +2418,7 @@ static void HandleMouseDeviceMoved(ABI::Windows::Devices::Input::IMouseEventArgs
     DispatchMouseDelta(delta.X, delta.Y);
 }
 static void PollCoreWindowPointerPosition() {
-    if (!g_coreWindow || g_cursorDisabled ||
-        MouseSupport_LastActivityTickMs() != 0) {
+    if (!g_coreWindow || g_cursorDisabled || MouseCompanionActive()) {
         return;
     }
 
@@ -3131,8 +3135,12 @@ extern "C" __declspec(dllexport) void glfwSetInputMode(GLFWwindow*, int mode, in
             g_menu_abs_x = ClampDouble(MenuInputToWindowX(g_pending_cursor_x), 0.0, CursorMaxX());
             g_menu_abs_y = ClampDouble(MenuInputToWindowY(g_pending_cursor_y), 0.0, CursorMaxY());
         } else {
-            g_menu_abs_x = ClampDouble(MenuInputToWindowX(g_cursor_x), 0.0, CursorMaxX());
-            g_menu_abs_y = ClampDouble(MenuInputToWindowY(g_cursor_y), 0.0, CursorMaxY());
+            // Keep the menu cursor where the player left it. Deriving it from the
+            // captured gameplay position (which is an unbounded running total of
+            // deltas) threw it into a corner every time a menu or the inventory
+            // opened.
+            g_menu_abs_x = ClampDouble(g_menu_abs_x, 0.0, CursorMaxX());
+            g_menu_abs_y = ClampDouble(g_menu_abs_y, 0.0, CursorMaxY());
         }
         DispatchCursorPosInternal(WindowToMenuInputX(g_menu_abs_x), WindowToMenuInputY(g_menu_abs_y), false);
     }

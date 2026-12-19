@@ -7,8 +7,8 @@
 namespace {
 typedef int (*PollFrameFn)(MouseSupportFrame*);
 typedef unsigned int (*LastActivityFn)(void);
+typedef int (*NativeAvailableFn)(void);
 typedef void (*SetHostStateFn)(const MouseSupportHostState*);
-constexpr unsigned int kLauncherMouseTimeoutMs = 3000;
 // A leftover of more than a few notches after a spin is thrown away instead of
 // being queued, so the list never keeps gliding after the wheel stopped.
 constexpr float kMaxWheelResidual = 6.0f;
@@ -24,6 +24,7 @@ LauncherMouse::LauncherMouse() {
         pollProc_ = reinterpret_cast<void*>(GetProcAddress(handle, "MouseSupport_PollFrame"));
         activityProc_ = reinterpret_cast<void*>(GetProcAddress(handle, "MouseSupport_LastActivityTickMs"));
         setHostProc_ = reinterpret_cast<void*>(GetProcAddress(handle, "MouseSupport_SetHostState"));
+        nativeProc_ = reinterpret_cast<void*>(GetProcAddress(handle, "MouseSupport_NativeMouseAvailable"));
         available_ = pollProc_ != nullptr;
     }
 }
@@ -58,12 +59,23 @@ void LauncherMouse::Update(float renderWidth, float renderHeight) {
     // menu mode, and an absolute-tracking relay aims at the wrong resolution.
     PushHostState(renderWidth, renderHeight);
 
-    connected_ = false;
-    if (activityProc_) {
-        LastActivityFn activity = reinterpret_cast<LastActivityFn>(activityProc_);
-        const unsigned int last = activity();
-        if (last != 0 && (DWORD)(GetTickCount() - (DWORD)last) <= kLauncherMouseTimeoutMs) {
+    // A mouse is present if the DLL has ever seen one. The old check also required
+    // input in the last three seconds, so the launcher hid the pointer (and
+    // stopped reading buttons) whenever the mouse rested for a moment, and the
+    // first sample after that re-seeded it in the middle of the screen.
+    connected_ = sawMouse_;
+    if (!connected_ && nativeProc_) {
+        NativeAvailableFn nativeAvailable = reinterpret_cast<NativeAvailableFn>(nativeProc_);
+        if (nativeAvailable() != 0) {
             connected_ = true;
+            sawMouse_ = true;
+        }
+    }
+    if (!connected_ && activityProc_) {
+        LastActivityFn activity = reinterpret_cast<LastActivityFn>(activityProc_);
+        if (activity() != 0) {
+            connected_ = true;
+            sawMouse_ = true;
         }
     }
 

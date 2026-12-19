@@ -666,5 +666,20 @@
   "Imports into": "Se importa en",
   "Vanilla is read only. Pick a mod profile above, or create one on the console, and import the pack there.": "Vanilla es solo de lectura. Elige arriba un perfil con mods, o crea uno en la consola, e importa el pack ahí.",
   "Large packs can take several minutes. For CurseForge packs, add an API key in Settings.": "Los packs grandes pueden tardar varios minutos. Para los packs de CurseForge, añade una clave de API en Ajustes.",
-  "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used.": "El pack solo tiene que coincidir con la versión de Minecraft y el tipo de loader de este perfil: un pack hecho para otra revisión de NeoForge o Forge también se instala, y el resultado indica qué build se usó."
+  "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used.": "El pack solo tiene que coincidir con la versión de Minecraft y el tipo de loader de este perfil: un pack hecho para otra revisión de NeoForge o Forge también se instala, y el resultado indica qué build se usó.",
+  "Update mods": "Actualizar mods",
+  "Checking installed mods...": "Comprobando los mods instalados...",
+  "Reading installed mods...": "Leyendo los mods instalados...",
+  "Checking Modrinth for updates...": "Buscando actualizaciones en Modrinth...",
+  "No mods installed in this profile": "Esta instancia no tiene mods instalados",
+  "Vanilla has no mods to update": "Vanilla no tiene mods que actualizar",
+  "Could not read the installed mod files": "No se pudieron leer los archivos de mods instalados",
+  "Could not check Modrinth for updates": "No se pudo consultar Modrinth para buscar actualizaciones",
+  "Could not parse the Modrinth update response": "No se pudo leer la respuesta de actualización de Modrinth",
+  "Mod update could not finish": "La actualización de mods no pudo terminar",
+  "Updated {0} of {1} mods": "Se actualizaron {0} de {1} mods",
+  "{0} already up to date": "{0} ya estaban al día",
+  "{0} skipped": "{0} omitidos",
+  "{0} failed": "{0} fallaron",
+  "Updating {0} ({1}/{2})": "Actualizando {0} ({1}/{2})"
 }

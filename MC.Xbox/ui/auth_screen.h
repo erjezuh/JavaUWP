@@ -380,7 +380,10 @@ public:
                 const float btnW = state.modsProfileBuiltin ? 148.0f : 160.0f;
                 const float btnH = 54.0f;
                 const float btnGap = 12.0f;
-                const float actionBarW = state.modsProfileBuiltin ? btnW : (btnW * 5.0f + btnGap * 4.0f);
+                // the update button carries a longer label than the others
+                const float updateW = state.modsProfileBuiltin ? 0.0f : 186.0f;
+                const float actionBarW = state.modsProfileBuiltin ? btnW
+                    : (btnW * 5.0f + btnGap * 4.0f + updateW + btnGap);
 
                 const std::wstring nameShown = state.modsRenaming ? (state.modsRenameText + L"_") : state.modsProfileName;
                 const D2D1_RECT_F profileBack = DrawBackChip(left, top, surfaceFill.Get(), softEdge.Get(), muted.Get());
@@ -447,6 +450,18 @@ public:
                     DrawIcon(L"\uE74D", D2D1::RectF(delBtn.left + 14.0f, delBtn.top, delBtn.left + 40.0f, delBtn.bottom), danger.Get());
                     DrawText(Tr(L"Delete"), bodyMid_.Get(),
                         D2D1::RectF(delBtn.left + 44.0f, delBtn.top, delBtn.right - 8.0f, delBtn.bottom), danger.Get());
+
+                    const D2D1_RECT_F updateBtn = D2D1::RectF(
+                        right - btnW * 5.0f - btnGap * 5.0f - updateW, top,
+                        right - btnW * 5.0f - btnGap * 5.0f, top + btnH);
+                    RegisterHit(launchhit::kProfileUpdateMods, updateBtn);
+                    const bool updateFocus = state.modsProfileFocus == 6;
+                    if (updateFocus) GlowSelect(updateBtn, 12.0f);
+                    FillRound(updateBtn, surfaceFill.Get(), 12.0f);
+                    StrokeRound(updateBtn, accent.Get(), 12.0f, updateFocus ? 3.0f : 2.0f);
+                    DrawIcon(L"\uE895", D2D1::RectF(updateBtn.left + 14.0f, updateBtn.top, updateBtn.left + 40.0f, updateBtn.bottom), accent.Get());
+                    DrawText(Tr(L"Update mods"), bodyMid_.Get(),
+                        D2D1::RectF(updateBtn.left + 44.0f, updateBtn.top, updateBtn.right - 8.0f, updateBtn.bottom), accent.Get());
                 }
 
                 const bool gridFocus = state.modsProfileFocus == 2;

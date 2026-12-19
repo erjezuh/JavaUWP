@@ -1597,6 +1597,253 @@ static void StartInstallJob(const ModCard& card, const std::wstring& runtimeRoot
     }).detach();
 }
 
+// Updates every mod of a profile to the newest stable build that still supports
+// the profile target. The jar hashes are the key, so mods that arrived inside an
+// imported modpack (those have no install record) are matched as well.
+struct ModUpdateEntry {
+    std::wstring jarName;
+    std::string sha1;
+    ProfileModInstallMeta install;
+};
+
+static bool FetchModrinthLatestStableFile(
+    const std::wstring& projectId,
+    const std::string& gameVersion,
+    const std::string& loaderId,
+    std::wstring& downloadUrl,
+    std::wstring& filename,
+    std::string& sha1,
+    unsigned long long& size) {
+    using namespace winrt::Windows::Data::Json;
+
+    downloadUrl.clear();
+    filename.clear();
+    sha1.clear();
+    size = 0;
+    if (projectId.empty()) return false;
+
+    const std::string versions = FormUrlEncode("[\"" + gameVersion + "\"]");
+    const std::wstring url = L"https://api.modrinth.com/v2/project/" +
+        a2w(FormUrlEncode(w2a(projectId)).c_str()) + L"/version?" +
+        (loaderId.empty() ? std::wstring() : (L"loaders=" + a2w(FormUrlEncode("[\"" + loaderId + "\"]").c_str()) + L"&")) +
+        L"game_versions=" + a2w(versions.c_str()) + L"&include_changelog=false";
+
+    const HttpResult response = HttpGetString(url.c_str());
+    if (!response.success()) {
+        WriteLogF(L"Modrinth release lookup failed HTTP %d project=%s", response.status, projectId.c_str());
+        return false;
+    }
+
+    try {
+        JsonArray versionsArray = JsonArray::Parse(winrt::to_hstring(response.body));
+        // Modrinth answers newest first, so the first release is the newest one
+        for (uint32_t i = 0; i < versionsArray.Size(); ++i) {
+            auto value = versionsArray.GetAt(i);
+            if (value.ValueType() != JsonValueType::Object) continue;
+            JsonObject version = value.GetObject();
+            if (JsonStringOrEmpty(version, L"version_type") != L"release") continue;
+            if (ExtractPrimaryModrinthFile(version, downloadUrl, filename, sha1, size)) return true;
+        }
+    } catch (...) {
+        return false;
+    }
+    return false;
+}
+
+static bool UpdateAllProfileMods(const std::wstring& runtimeRoot, const std::wstring& profileId) {
+    using namespace winrt::Windows::Data::Json;
+
+    const Profile profile = GetProfileById(runtimeRoot, profileId);
+    if (profile.builtin || profileId == kVanillaProfileId) {
+        SetInstallStatus(Tr(L"Vanilla has no mods to update"));
+        return false;
+    }
+
+    const LaunchTarget target = ResolveProfileTarget(runtimeRoot, profile);
+    const std::string gameVersion = w2a(target.minecraftVersion);
+    const std::string loaderId = ModrinthLoaderId(target.loader);
+    const std::string loaderVersion = w2a(target.loaderVersion);
+    const std::wstring modsDir = ProfileModsDir(runtimeRoot, profileId);
+    const std::vector<std::wstring> jars = ListProfileMods(runtimeRoot, profileId);
+    if (jars.empty()) {
+        SetInstallStatus(Tr(L"No mods installed in this profile"));
+        return true;
+    }
+
+    SetInstallStatus(Tr(L"Reading installed mods..."));
+    std::vector<ModUpdateEntry> entries;
+    for (const std::wstring& jar : jars) {
+        ModUpdateEntry entry;
+        entry.jarName = jar;
+        if (!Sha1File(modsDir + L"\\" + jar, &entry.sha1) || entry.sha1.empty()) continue;
+        entry.sha1 = ToLowerAscii(entry.sha1);
+        ReadProfileModInstallMetaFromModsDir(modsDir, jar, entry.install);
+        entries.push_back(entry);
+    }
+    if (entries.empty()) {
+        SetInstallStatus(Tr(L"Could not read the installed mod files"));
+        return false;
+    }
+
+    SetInstallStatus(Tr(L"Checking Modrinth for updates..."));
+    std::string body = "{\"hashes\":[";
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (i) body += ",";
+        body += "\"" + entries[i].sha1 + "\"";
+    }
+    body += "],\"algorithm\":\"sha1\"";
+    if (!loaderId.empty()) body += ",\"loaders\":[\"" + loaderId + "\"]";
+    if (!gameVersion.empty()) body += ",\"game_versions\":[\"" + gameVersion + "\"]";
+    body += "}";
+
+    const HttpResult response = HttpPostWithHeaders(
+        L"https://api.modrinth.com/v2/version_files/update", body, L"application/json", {});
+    if (!response.success()) {
+        WriteLogF(L"Modrinth update lookup failed HTTP %d profile=%s", response.status, profileId.c_str());
+        SetInstallStatus(Tr(L"Could not check Modrinth for updates"));
+        return false;
+    }
+
+    JsonObject matches = nullptr;
+    try {
+        matches = JsonObject::Parse(winrt::to_hstring(response.body));
+    } catch (...) {
+        SetInstallStatus(Tr(L"Could not parse the Modrinth update response"));
+        return false;
+    }
+
+    int updated = 0;
+    int current = 0;
+    int skipped = 0;
+    int failed = 0;
+    size_t index = 0;
+    for (const ModUpdateEntry& entry : entries) {
+        ++index;
+        JsonObject version = nullptr;
+        try {
+            const winrt::hstring key(entry.sha1.c_str());
+            if (matches.HasKey(key) && matches.GetNamedValue(key).ValueType() == JsonValueType::Object) {
+                version = matches.GetNamedObject(key);
+            }
+        } catch (...) {
+            version = nullptr;
+        }
+        if (!version) {
+            // not published on Modrinth: CurseForge only, or a local build
+            ++skipped;
+            continue;
+        }
+
+        std::wstring downloadUrl;
+        std::wstring filename;
+        std::string sha1;
+        unsigned long long size = 0;
+        const std::wstring projectId = JsonStringOrEmpty(version, L"project_id");
+        bool haveFile = false;
+        if (JsonStringOrEmpty(version, L"version_type") == L"release") {
+            haveFile = ExtractPrimaryModrinthFile(version, downloadUrl, filename, sha1, size);
+        }
+        if (!haveFile) {
+            // the newest build for this target is a beta or an alpha, so fall back
+            // to the newest release the project published
+            haveFile = FetchModrinthLatestStableFile(projectId, gameVersion, loaderId,
+                downloadUrl, filename, sha1, size);
+        }
+        if (!haveFile || sha1.empty()) {
+            ++skipped;
+            continue;
+        }
+        if (ToLowerAscii(sha1) == entry.sha1) {
+            ++current;
+            continue;
+        }
+        if (FindBlockedModFile(filename)) {
+            ++skipped;
+            continue;
+        }
+
+        const std::wstring newName = SafeFileName(filename);
+        const std::wstring step = TrFormat(L"Updating {0} ({1}/{2})",
+            { newName, std::to_wstring(index), std::to_wstring(entries.size()) });
+        SetInstallStatus(step);
+        const std::wstring tempPath = modsDir + L"\\" + newName + L".update";
+        DeleteFileW(tempPath.c_str());
+        if (!DownloadUrlToFile(downloadUrl, tempPath, MakeInstallProgress(step, size))) {
+            DeleteFileW(tempPath.c_str());
+            ++failed;
+            continue;
+        }
+        if (!FileMatchesSha1(tempPath, sha1)) {
+            DeleteFileW(tempPath.c_str());
+            WriteLogF(L"Mod update hash mismatch for %s", newName.c_str());
+            ++failed;
+            continue;
+        }
+        std::wstring incompatReason;
+        if (!ModJarMatchesFabricLoader(tempPath, loaderVersion, incompatReason)) {
+            DeleteFileW(tempPath.c_str());
+            ++skipped;
+            continue;
+        }
+        const std::wstring destination = modsDir + L"\\" + newName;
+        if (!MoveFileExW(tempPath.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            DeleteFileW(tempPath.c_str());
+            WriteLogF(L"Mod update move failed for %s err=%u", destination.c_str(), GetLastError());
+            ++failed;
+            continue;
+        }
+        if (newName != entry.jarName) {
+            // replace the file instead of stacking a second jar of the same mod
+            DeleteFileW((modsDir + L"\\" + entry.jarName).c_str());
+            DeleteFileW(ProfileModInstallMetaPathFromModsDir(modsDir, entry.jarName).c_str());
+            DeleteFileW(ModMetaPath(runtimeRoot, entry.jarName).c_str());
+        }
+
+        ModCard meta;
+        meta.projectId = projectId;
+        meta.title = entry.install.title.empty() ? newName : entry.install.title;
+        meta.kind = ContentKind::Mod;
+        meta.source = ModSource::Modrinth;
+        WriteModMeta(runtimeRoot, newName, meta);
+        RecordProfileModInstall(modsDir, newName, projectId, meta.title,
+            entry.install.dependency, JoinCommaSet(entry.install.requiredBy));
+        WriteLogF(L"Updated mod %s -> %s", entry.jarName.c_str(), newName.c_str());
+        ++updated;
+    }
+
+    std::wstring summary = TrFormat(L"Updated {0} of {1} mods",
+        { std::to_wstring(updated), std::to_wstring(entries.size()) });
+    if (current > 0) summary += L"  ·  " + TrFormat(L"{0} already up to date", { std::to_wstring(current) });
+    if (skipped > 0) summary += L"  ·  " + TrFormat(L"{0} skipped", { std::to_wstring(skipped) });
+    if (failed > 0) summary += L"  ·  " + TrFormat(L"{0} failed", { std::to_wstring(failed) });
+    WriteLogF(L"Mod update for %s: %s", profileId.c_str(), summary.c_str());
+    SetInstallStatus(summary);
+    return failed == 0;
+}
+
+static void StartUpdateAllModsJob(const std::wstring& runtimeRoot, const std::wstring& profileId) {
+    if (g_installRunning.load()) return;
+    g_installRunning.store(true);
+    g_installResultReady.store(false);
+    SetInstallStatus(Tr(L"Checking installed mods..."));
+    const std::wstring rootCopy = runtimeRoot;
+    const std::wstring profileCopy = profileId;
+    std::thread([rootCopy, profileCopy]() {
+        bool ok = false;
+        try {
+            ok = UpdateAllProfileMods(rootCopy, profileCopy);
+        } catch (const std::exception& ex) {
+            WriteLogF(L"Mod update failed %s", a2w(ex.what()).c_str());
+            SetInstallStatus(Tr(L"Mod update could not finish"));
+        } catch (...) {
+            SetInstallStatus(Tr(L"Mod update could not finish"));
+        }
+        g_installResultOk.store(ok);
+        g_installRunning.store(false);
+        g_installResultReady.store(true);
+    }).detach();
+}
+
 static bool LoadRecommendedSlugsForTarget(
     const LaunchTarget& target,
     std::vector<std::wstring>& slugs,
@@ -2485,6 +2732,9 @@ void ShowModsPage(
                 LoadModsTab(state, runtimeRoot);
                 loadedQuery = state.modsSearchQuery;
             }
+            if (ok && state.modsProfileOpen && !state.modsProfileId.empty()) {
+                state.modsProfileMods = ListProfileMods(runtimeRoot, state.modsProfileId);
+            }
         }
 
         bool clickActivate = false;
@@ -2518,6 +2768,7 @@ void ShowModsPage(
                     else if (hid == launchhit::kProfileBackup) profileFocus = 3;
                     else if (hid == launchhit::kProfileExport) profileFocus = 4;
                     else if (hid == launchhit::kProfileController) profileFocus = 5;
+                    else if (hid == launchhit::kProfileUpdateMods) profileFocus = 6;
                     if (profileFocus >= 0) {
                         if (apply) state.modsProfileFocus = profileFocus;
                         if (clicked) clickActivate = true;
@@ -2623,11 +2874,13 @@ void ShowModsPage(
                     else if (state.modsProfileFocus == 5) state.modsProfileFocus = 4;
                     else if (state.modsProfileFocus == 4) state.modsProfileFocus = 3;
                     else if (state.modsProfileFocus == 3) state.modsProfileFocus = 1;
-                    else state.modsProfileFocus = 1;
+                    else if (state.modsProfileFocus == 1) state.modsProfileFocus = 6;
+                    else state.modsProfileFocus = 6;
                 }
             } else if (!gridFocus && rightDown && !rightWasDown) {
                 if (!state.modsProfileBuiltin) {
-                    if (state.modsProfileFocus == 1) state.modsProfileFocus = 3;
+                    if (state.modsProfileFocus == 6) state.modsProfileFocus = 1;
+                    else if (state.modsProfileFocus == 1) state.modsProfileFocus = 3;
                     else if (state.modsProfileFocus == 3) state.modsProfileFocus = 4;
                     else if (state.modsProfileFocus == 4) state.modsProfileFocus = 5;
                     else if (state.modsProfileFocus == 5) state.modsProfileFocus = 0;
@@ -2725,6 +2978,11 @@ void ShowModsPage(
                             : Tr(L"Bandit controller mod disabled");
                     }
                     state.isError = false;
+                } else if (state.modsProfileFocus == 6 && !state.modsProfileBuiltin) {
+                    if (state.modsProfileId.empty()) continue;
+                    WriteLogF(L"Update all mods requested for profile %s", state.modsProfileId.c_str());
+                    StartUpdateAllModsJob(runtimeRoot, state.modsProfileId);
+                    continue;
                 } else if (state.modsProfileFocus == 0) {
                     if (!SetActiveProfileId(runtimeRoot, state.modsProfileId)) { state.status = Tr(L"Could not save active profile"); state.isError = true; continue; }
                     state.activeProfileId = state.modsProfileId;

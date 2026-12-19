@@ -666,5 +666,20 @@
   "Imports into": "Imports into",
   "Vanilla is read only. Pick a mod profile above, or create one on the console, and import the pack there.": "Vanilla is read only. Pick a mod profile above, or create one on the console, and import the pack there.",
   "Large packs can take several minutes. For CurseForge packs, add an API key in Settings.": "Large packs can take several minutes. For CurseForge packs, add an API key in Settings.",
-  "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used.": "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used."
+  "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used.": "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used.",
+  "Update mods": "Update mods",
+  "Checking installed mods...": "Checking installed mods...",
+  "Reading installed mods...": "Reading installed mods...",
+  "Checking Modrinth for updates...": "Checking Modrinth for updates...",
+  "No mods installed in this profile": "No mods installed in this profile",
+  "Vanilla has no mods to update": "Vanilla has no mods to update",
+  "Could not read the installed mod files": "Could not read the installed mod files",
+  "Could not check Modrinth for updates": "Could not check Modrinth for updates",
+  "Could not parse the Modrinth update response": "Could not parse the Modrinth update response",
+  "Mod update could not finish": "Mod update could not finish",
+  "Updated {0} of {1} mods": "Updated {0} of {1} mods",
+  "{0} already up to date": "{0} already up to date",
+  "{0} skipped": "{0} skipped",
+  "{0} failed": "{0} failed",
+  "Updating {0} ({1}/{2})": "Updating {0} ({1}/{2})"
 }

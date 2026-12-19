@@ -24,8 +24,11 @@ private:
     void* pollProc_ = nullptr;
     void* activityProc_ = nullptr;
     void* setHostProc_ = nullptr;
+    void* nativeProc_ = nullptr;
     bool available_ = false;
     bool connected_ = false;
+    // Once a mouse has been seen it stays connected for the rest of the session.
+    bool sawMouse_ = false;
     bool seeded_ = false;
     float x_ = 0.0f;
     float y_ = 0.0f;
@@ -54,6 +57,7 @@ constexpr int kProfileDelete = 11;
 constexpr int kProfileController = 12;
 constexpr int kProfileBackup = 13;
 constexpr int kProfileExport = 14;
+constexpr int kProfileUpdateMods = 15;
 constexpr int kTabBase = 100;
 constexpr int kCrashButtonBase = 300;
 constexpr int kChangelogButtonBase = 350;
