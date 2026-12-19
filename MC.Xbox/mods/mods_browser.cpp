@@ -1721,7 +1721,7 @@ static bool UpdateAllProfileMods(const std::wstring& runtimeRoot, const std::wst
         ++index;
         JsonObject version = nullptr;
         try {
-            const winrt::hstring key(entry.sha1.c_str());
+            const winrt::hstring key = winrt::to_hstring(entry.sha1);
             if (matches.HasKey(key) && matches.GetNamedValue(key).ValueType() == JsonValueType::Object) {
                 version = matches.GetNamedObject(key);
             }
