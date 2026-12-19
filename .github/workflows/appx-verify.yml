@@ -205,7 +205,14 @@ jobs:
             if (Test-Path $phaseFile) {
               Write-Host "::error title=Build APPX phase::$((Get-Content $phaseFile -Raw).Trim())"
             }
-            foreach ($line in @(Get-Content $logFile -ErrorAction SilentlyContinue | Select-Object -Last 15)) {
+            # GitHub keeps at most ten of these, and the tail is usually warnings
+            # from a file that compiled fine, so publish the real errors instead.
+            $logLines = @(Get-Content $logFile -ErrorAction SilentlyContinue)
+            $picked = @($logLines |
+              Where-Object { $_ -match '(?i)(: |\b)(error|fatal error)\b' -and $_ -notmatch '(?i)\bwarning\b' } |
+              Select-Object -Unique | Select-Object -Last 9)
+            if ($picked.Count -eq 0) { $picked = @($logLines | Select-Object -Last 9) }
+            foreach ($line in $picked) {
               if ($line -and $line.Trim()) { Write-Host "::error title=Build APPX log::$($line.Trim())" }
             }
             exit 1
