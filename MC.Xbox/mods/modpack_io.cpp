@@ -57,11 +57,52 @@ static std::wstring ModpackDestForRelative(const std::wstring& relRaw, const std
 static std::wstring ModrinthDependencyLoaderKey(const std::wstring& loader) {
     std::wstring l = loader;
     for (auto& c : l) c = static_cast<wchar_t>(towlower(c));
-    if (l == L"fabric") return L"fabric-loader";
-    if (l == L"quilt") return L"quilt-loader";
+    if (l == L"fabric" || l == L"fabric-loader") return L"fabric-loader";
+    if (l == L"quilt" || l == L"quilt-loader") return L"quilt-loader";
     if (l == L"neoforge") return L"neoforge";
     if (l == L"forge" || l == L"cleanroom") return L"forge";
     return L"";
+}
+
+static std::wstring LoaderDisplayName(const std::wstring& family) {
+    if (family == L"neoforge") return L"NeoForge";
+    if (family == L"forge") return L"Forge";
+    if (family == L"fabric-loader") return L"Fabric";
+    if (family == L"quilt-loader") return L"Quilt";
+    return family;
+}
+
+static std::wstring TrimLowerText(std::wstring v) {
+    while (!v.empty() && (v.front() == L' ' || v.front() == L'\t')) v.erase(v.begin());
+    while (!v.empty() && (v.back() == L' ' || v.back() == L'\t')) v.pop_back();
+    for (auto& c : v) c = static_cast<wchar_t>(towlower(c));
+    return v;
+}
+
+static bool SameVersionText(const std::wstring& a, const std::wstring& b) {
+    return !a.empty() && !b.empty() && TrimLowerText(a) == TrimLowerText(b);
+}
+
+// The loader revision a pack asks for is a suggestion, not a requirement: the
+// same Minecraft version and the same loader family is what decides whether the
+// pack can run at all, and packs routinely list an older or newer patch than the
+// one the launcher ships. Rejecting those made importing a pack needlessly hard.
+struct PackTarget {
+    std::wstring minecraftVersion;
+    std::wstring loaderFamily;
+    std::wstring loaderVersion;
+    bool namesLoader = false;
+};
+
+static void TakePackLoader(PackTarget& target, const std::wstring& family,
+    const std::wstring& version, const std::wstring& profileFamily) {
+    if (family.empty()) return;
+    target.namesLoader = true;
+    // prefer the family the profile actually runs, otherwise keep the first one
+    if (target.loaderFamily.empty() || (family == profileFamily && target.loaderFamily != profileFamily)) {
+        target.loaderFamily = family;
+        target.loaderVersion = version;
+    }
 }
 
 static size_t ZipReadFileCallback(void* opaque, mz_uint64 offset, void* data, size_t size);
@@ -151,26 +192,67 @@ bool InstallModpackFromFile(
     }
 
     const Profile profile = GetProfileById(runtimeRoot, profileId);
+    const std::wstring profileFamily = ModrinthDependencyLoaderKey(profile.loader);
+    PackTarget packTarget;
     try {
-        bool matches = false;
         if (!indexJson.empty()) {
             const JsonObject pack = JsonObject::Parse(winrt::to_hstring(indexJson));
             const JsonObject deps = pack.GetNamedObject(L"dependencies");
-            const std::wstring loaderKey = ModrinthDependencyLoaderKey(profile.loader);
-            matches = deps.GetNamedString(L"minecraft", L"") == profile.minecraftVersion &&
-                !loaderKey.empty() && deps.GetNamedString(loaderKey, L"") == profile.loaderVersion;
+            const std::wstring packMinecraft = deps.GetNamedString(L"minecraft", L"");
+            packTarget.minecraftVersion = packMinecraft;
+            static const wchar_t* const kLoaderKeys[] = { L"neoforge", L"forge", L"fabric-loader", L"quilt-loader" };
+            for (const wchar_t* key : kLoaderKeys) {
+                if (!deps.HasKey(key)) continue;
+                const std::wstring version = deps.GetNamedString(key, L"");
+                TakePackLoader(packTarget, ModrinthDependencyLoaderKey(key), version, profileFamily);
+            }
         } else {
             const JsonObject pack = JsonObject::Parse(winrt::to_hstring(manifestJson));
             const JsonObject mc = pack.GetNamedObject(L"minecraft");
+            const std::wstring packMinecraft = mc.GetNamedString(L"version", L"");
+            packTarget.minecraftVersion = packMinecraft;
             const JsonArray loaders = mc.GetNamedArray(L"modLoaders");
-            const std::wstring loaderId = profile.loader + L"-" + profile.loaderVersion;
-            for (uint32_t i = 0; i < loaders.Size(); ++i) {
-                if (loaders.GetAt(i).GetObject().GetNamedString(L"id", L"") == loaderId) matches = true;
+            for (uint32_t i = 0; loaders && i < loaders.Size(); ++i) {
+                if (loaders.GetAt(i).ValueType() != JsonValueType::Object) continue;
+                const JsonObject entry = loaders.GetAt(i).GetObject();
+                // CurseForge ids look like "neoforge-21.1.72" or "forge-47.2.0"
+                const std::wstring id = entry.GetNamedString(L"id", L"");
+                if (id.empty()) continue;
+                const size_t dash = id.find(L'-');
+                const std::wstring family = ModrinthDependencyLoaderKey(
+                    dash == std::wstring::npos ? id : id.substr(0, dash));
+                const std::wstring version = dash == std::wstring::npos ? std::wstring() : id.substr(dash + 1);
+                TakePackLoader(packTarget, family, version, profileFamily);
             }
-            matches = matches && mc.GetNamedString(L"version", L"") == profile.minecraftVersion;
         }
-        if (!matches) { mz_zip_reader_end(&zip); error = Tr(L"Pack target does not match the selected profile"); return false; }
     } catch (...) { mz_zip_reader_end(&zip); error = Tr(L"Pack target metadata missing or invalid"); return false; }
+
+    // Only the Minecraft version and the loader family are hard requirements now;
+    // a different loader revision of the same family installs with a warning.
+    if (!packTarget.minecraftVersion.empty() && !SameVersionText(packTarget.minecraftVersion, profile.minecraftVersion)) {
+        mz_zip_reader_end(&zip);
+        error = TrFormat(L"Pack is for Minecraft {0} and this profile runs {1}. Create or pick a {0} profile for it.",
+            { packTarget.minecraftVersion, profile.minecraftVersion });
+        return false;
+    }
+    if (packTarget.namesLoader && !packTarget.loaderFamily.empty() && packTarget.loaderFamily != profileFamily) {
+        mz_zip_reader_end(&zip);
+        error = profileFamily.empty()
+            ? TrFormat(L"Pack needs {0} and this profile has no mod loader. Create a {0} profile for it.",
+                { LoaderDisplayName(packTarget.loaderFamily) })
+            : TrFormat(L"Pack needs {0} and this profile runs {1}. Create a {0} profile for it.",
+                { LoaderDisplayName(packTarget.loaderFamily), LoaderDisplayName(profileFamily) });
+        return false;
+    }
+    std::wstring targetNote;
+    if (!packTarget.loaderVersion.empty() && !SameVersionText(packTarget.loaderVersion, profile.loaderVersion)) {
+        targetNote = TrFormat(L"Pack lists {0} {1}; it was installed on {0} {2}, the build this launcher provides for Minecraft {3}.",
+            { LoaderDisplayName(packTarget.loaderFamily), packTarget.loaderVersion,
+              profile.loaderVersion, profile.minecraftVersion });
+        WriteLogF(L"Modpack loader version differs from profile: pack=%s %s profile=%s %s",
+            packTarget.loaderFamily.c_str(), packTarget.loaderVersion.c_str(),
+            profile.loader.c_str(), profile.loaderVersion.c_str());
+    }
     EnsureProfileGameDataInitialized(runtimeRoot, profileId);
     const std::wstring gameDir = ProfileGameDir(runtimeRoot, profileId);
     const std::wstring userModsDir = ProfileModsDir(runtimeRoot, profileId);
@@ -435,9 +517,10 @@ bool InstallModpackFromFile(
     WriteLogF(L"Modpack import done: %d indexed files, %d blocked", done, skipped);
     RecordManualDownloads(profileId, manual);
 
-    std::wstring note;
+    std::wstring note = targetNote;
     if (blockedCount > 0) {
-        note = blockedCount == 1
+        if (!note.empty()) note += L" ";
+        note += blockedCount == 1
             ? TrFormat(L"{0} file could not be downloaded because its author blocks third party launchers. Open Remote Files, the Manual downloads panel has a link for it.", { std::to_wstring(blockedCount) })
             : TrFormat(L"{0} files could not be downloaded because their authors block third party launchers. Open Remote Files, the Manual downloads panel has a link for each one.", { std::to_wstring(blockedCount) });
         WriteLogF(L"Modpack skipped %d blocked files", blockedCount);
