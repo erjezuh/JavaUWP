@@ -3300,7 +3300,9 @@ extern "C" __declspec(dllexport) void glfwSetCursorPos(GLFWwindow*, double x, do
     } else {
         g_menu_abs_x = ClampDouble(MenuInputToWindowX(x), 0.0, CursorMaxX());
         g_menu_abs_y = ClampDouble(MenuInputToWindowY(y), 0.0, CursorMaxY());
-        DispatchCursorPosInternal(x, y, true);
+        // the overlay position was just mapped to window pixels above, so letting
+        // the dispatch copy the menu coordinates back into it would mix units
+        DispatchCursorPosInternal(x, y, false);
     }
     SendCursorOverlayState();
 

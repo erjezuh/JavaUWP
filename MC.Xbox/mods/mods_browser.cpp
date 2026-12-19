@@ -1813,9 +1813,9 @@ static bool UpdateAllProfileMods(const std::wstring& runtimeRoot, const std::wst
 
     std::wstring summary = TrFormat(L"Updated {0} of {1} mods",
         { std::to_wstring(updated), std::to_wstring(entries.size()) });
-    if (current > 0) summary += L"  ·  " + TrFormat(L"{0} already up to date", { std::to_wstring(current) });
-    if (skipped > 0) summary += L"  ·  " + TrFormat(L"{0} skipped", { std::to_wstring(skipped) });
-    if (failed > 0) summary += L"  ·  " + TrFormat(L"{0} failed", { std::to_wstring(failed) });
+    if (current > 0) summary += L"  -  " + TrFormat(L"{0} already up to date", { std::to_wstring(current) });
+    if (skipped > 0) summary += L"  -  " + TrFormat(L"{0} skipped", { std::to_wstring(skipped) });
+    if (failed > 0) summary += L"  -  " + TrFormat(L"{0} failed", { std::to_wstring(failed) });
     WriteLogF(L"Mod update for %s: %s", profileId.c_str(), summary.c_str());
     SetInstallStatus(summary);
     return failed == 0;
