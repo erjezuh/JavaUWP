@@ -415,6 +415,9 @@ static ComPtr<CoreWindowPointerHandler> g_pointerWheelHandler;
 static EventRegistrationToken g_pointerWheelToken = {};
 static bool g_raw_mouse_motion = false;
 static bool g_mouse_active_latched = false;
+// Trips the first time any mouse reports in: the DLL frames, a GameInput mouse
+// seen by the shim reader, or a native device.
+static bool g_companion_seen = false;
 static const ULONGLONG kDisplayScaleCacheMs = 500;
 static volatile LONG g_processing_events = 0;
 static int g_process_events_error_log_count = 0;
@@ -2148,10 +2151,11 @@ static bool MouseCompanionActive() {
     // With the old three second window the shim stopped sending cursor positions
     // and button events after a short pause, Minecraft reacted to a silent mouse
     // by dropping the grab, and the next click was needed to take it back.
-    static bool everSeen = false;
-    if (!everSeen && MouseSupport_LastActivityTickMs() != 0) everSeen = true;
-    if (!everSeen && MouseSupport_NativeMouseAvailable() != 0) everSeen = true;
-    return everSeen;
+    if (!g_companion_seen &&
+        (MouseSupport_LastActivityTickMs() != 0 || MouseSupport_NativeMouseAvailable() != 0)) {
+        g_companion_seen = true;
+    }
+    return g_companion_seen;
 }
 static void FlushMouseButtonsForDeactivate() {
     for (int i = 0; i < (int)sizeof(g_mouse_state); ++i) {
@@ -2378,7 +2382,10 @@ static void HandlePointerEvent(IPointerEventArgs* args, PointerDispatchKind kind
             }
         }
 
-        if (kind == PointerDispatchWheel && g_scroll_cb && MouseCompanionActive()) {
+        if (kind == PointerDispatchWheel && g_scroll_cb && !MouseCompanionActive()) {
+            // Only while the shell pointer is the sole source. A real mouse sends
+            // the same notch through mouse_support as well, and applying both made
+            // the hotbar jump two slots per click of the wheel.
             INT32 wheelDelta = 0;
             boolean horizontal = false;
             props->get_IsHorizontalMouseWheel(&horizontal);
@@ -2495,6 +2502,8 @@ static void PollGameInputMouse() {
         return;
     }
 
+    // a mouse answered, so the shell pointer is no longer the only input
+    g_companion_seen = true;
     SyncGameInputMouseButtons(state.buttons);
 
     if (!g_haveGameInputMouseState) {
