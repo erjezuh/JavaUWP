@@ -80,7 +80,12 @@ try {
     $ErrorActionPreference = $previousPreference
 }
 if ($compileExitCode -ne 0) {
-    $tail = @(Get-Content -LiteralPath $compileLog -ErrorAction SilentlyContinue | Select-Object -Last 20)
+    $logLines = @(Get-Content -LiteralPath $compileLog -ErrorAction SilentlyContinue)
+    # GitHub keeps only the last lines of a failed step as annotations and those are
+    # usually warnings from a file that compiled fine, so print the real errors last.
+    $errorLines = @($logLines | Where-Object { $_ -match ': (error|fatal error) [A-Z]+\d+:' } | Select-Object -First 8)
+    foreach ($line in $errorLines) { Write-Host "COMPILE ERROR: $line" }
+    $tail = @($logLines | Select-Object -Last 20)
     $detail = if ($tail.Count -gt 0) { [Environment]::NewLine + ($tail -join [Environment]::NewLine) } else { "" }
     throw "Compile failed (cl exit $compileExitCode).$detail"
 }
