@@ -658,5 +658,13 @@
   "Checking sign-in": "Revisando inicio de sesión",
   "Minecraft sign-in failed": "El inicio de sesión de Minecraft falló",
   "Microsoft sign-in expired": "El inicio de sesión de Microsoft expiro",
-  "Restart the app to request a new code.": "Reinicia la aplicacion para solicitar un nuevo codigo."
+  "Restart the app to request a new code.": "Reinicia la aplicacion para solicitar un nuevo codigo.",
+  "Pack is for Minecraft {0} and this profile runs {1}. Create or pick a {0} profile for it.": "El pack es para Minecraft {0} y este perfil usa {1}. Crea o elige un perfil {0} para importarlo.",
+  "Pack needs {0} and this profile runs {1}. Create a {0} profile for it.": "El pack necesita {0} y este perfil usa {1}. Crea un perfil {0} para importarlo.",
+  "Pack needs {0} and this profile has no mod loader. Create a {0} profile for it.": "El pack necesita {0} y este perfil no tiene loader de mods. Crea un perfil {0} para importarlo.",
+  "Pack lists {0} {1}; it was installed on {0} {2}, the build this launcher provides for Minecraft {3}.": "El pack indica {0} {1}; se instaló sobre {0} {2}, la build que ofrece este lanzador para Minecraft {3}.",
+  "Imports into": "Se importa en",
+  "Vanilla is read only. Pick a mod profile above, or create one on the console, and import the pack there.": "Vanilla es solo de lectura. Elige arriba un perfil con mods, o crea uno en la consola, e importa el pack ahí.",
+  "Large packs can take several minutes. For CurseForge packs, add an API key in Settings.": "Los packs grandes pueden tardar varios minutos. Para los packs de CurseForge, añade una clave de API en Ajustes.",
+  "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used.": "El pack solo tiene que coincidir con la versión de Minecraft y el tipo de loader de este perfil: un pack hecho para otra revisión de NeoForge o Forge también se instala, y el resultado indica qué build se usó."
 }

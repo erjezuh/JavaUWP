@@ -658,5 +658,13 @@
   "Checking sign-in": "Checking sign-in",
   "Minecraft sign-in failed": "Minecraft sign-in failed",
   "Microsoft sign-in expired": "Microsoft sign-in expired",
-  "Restart the app to request a new code.": "Restart the app to request a new code."
+  "Restart the app to request a new code.": "Restart the app to request a new code.",
+  "Pack is for Minecraft {0} and this profile runs {1}. Create or pick a {0} profile for it.": "Pack is for Minecraft {0} and this profile runs {1}. Create or pick a {0} profile for it.",
+  "Pack needs {0} and this profile runs {1}. Create a {0} profile for it.": "Pack needs {0} and this profile runs {1}. Create a {0} profile for it.",
+  "Pack needs {0} and this profile has no mod loader. Create a {0} profile for it.": "Pack needs {0} and this profile has no mod loader. Create a {0} profile for it.",
+  "Pack lists {0} {1}; it was installed on {0} {2}, the build this launcher provides for Minecraft {3}.": "Pack lists {0} {1}; it was installed on {0} {2}, the build this launcher provides for Minecraft {3}.",
+  "Imports into": "Imports into",
+  "Vanilla is read only. Pick a mod profile above, or create one on the console, and import the pack there.": "Vanilla is read only. Pick a mod profile above, or create one on the console, and import the pack there.",
+  "Large packs can take several minutes. For CurseForge packs, add an API key in Settings.": "Large packs can take several minutes. For CurseForge packs, add an API key in Settings.",
+  "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used.": "The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used."
 }

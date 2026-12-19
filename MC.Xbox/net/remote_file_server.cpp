@@ -883,15 +883,25 @@ input,select{min-height:42px;min-width:0;max-width:100%;padding:8px 12px;backgro
 
     std::string ModpackImportHtml(const std::wstring& profileId) {
         std::ostringstream out;
-        out << "<details class=\"disclosure\"><summary>Import a modpack</summary><div class=\"disclosure-body\">"
+        out << "<details class=\"disclosure\"><summary>Import a modpack</summary><div class=\"disclosure-body\">";
+        if (profileId == kVanillaProfileId) {
+            out << "<div class=\"empty\">" << HtmlEscape(Tr(L"Vanilla is read only. Pick a mod profile above, or create one on the console, and import the pack there."))
+                << "</div></div></details>";
+            return out.str();
+        }
+        const Profile profile = GetProfileById(runtimeRoot_, profileId);
+        const LaunchTarget target = ResolveProfileTarget(runtimeRoot_, profile);
+        out << "<p class=\"muted\">" << HtmlEscape(Tr(L"Imports into")) << " <strong>" << HtmlEscape(profile.name)
+            << "</strong> &middot; " << HtmlEscape(TargetProfileText(target)) << "</p>"
             << "<form method=\"post\" action=\"/upload-modpack?pin=" << pin_ << "\" enctype=\"multipart/form-data\">"
             << "<input type=\"hidden\" name=\"pin\" value=\"" << pin_ << "\">"
             << "<input type=\"hidden\" name=\"profile\" value=\"" << HtmlEscape(profileId) << "\">"
             << "<div class=\"field\"><label for=\"modpackfile\">Modrinth .mrpack or CurseForge .zip</label>"
             << "<div class=\"upload\"><input id=\"modpackfile\" type=\"file\" name=\"file\" accept=\".mrpack,.zip\" required><button>Import pack</button></div></div>"
             << "</form>"
-            << "<p class=\"muted\">Installs into the selected profile. Large packs can take several minutes. "
-            << "For CurseForge packs, add an API key in Settings.</p></div></details>";
+            << "<p class=\"muted\">" << HtmlEscape(Tr(L"Large packs can take several minutes. For CurseForge packs, add an API key in Settings."))
+            << " " << HtmlEscape(Tr(L"The pack only has to match the Minecraft version and the loader type of this profile: a pack built for another NeoForge or Forge revision still installs, and the result says which build it used."))
+            << "</p></div></details>";
         return out.str();
     }
 
@@ -1287,6 +1297,7 @@ async function pollPackImport() {
  el('pi-title').textContent = s.ok ? tr('Import complete') : tr('Import failed');
  el('pi-step').textContent = s.ok ? tr('Installed. Pick the profile on the console to play it.') : '';
  el('pi-bar').hidden = true;
+ el('pi-msg').className = s.ok ? 'muted' : 'notice';
  el('pi-msg').textContent = s.message;
 }
 pollPackImport();
