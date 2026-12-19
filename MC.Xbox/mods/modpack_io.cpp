@@ -198,28 +198,28 @@ bool InstallModpackFromFile(
         if (!indexJson.empty()) {
             const JsonObject pack = JsonObject::Parse(winrt::to_hstring(indexJson));
             const JsonObject deps = pack.GetNamedObject(L"dependencies");
-            const std::wstring packMinecraft = deps.GetNamedString(L"minecraft", L"");
+            const std::wstring packMinecraft = deps.GetNamedString(L"minecraft", L"").c_str();
             packTarget.minecraftVersion = packMinecraft;
             if (deps.HasKey(L"neoforge")) {
-                const std::wstring neoforgeVersion = deps.GetNamedString(L"neoforge", L"");
-                TakePackLoader(packTarget, std::wstring(L"neoforge"), neoforgeVersion, profileFamily);
+                const std::wstring neoforgeVersion = deps.GetNamedString(L"neoforge", L"").c_str();
+                TakePackLoader(packTarget, L"neoforge", neoforgeVersion, profileFamily);
             }
             if (deps.HasKey(L"forge")) {
-                const std::wstring forgeVersion = deps.GetNamedString(L"forge", L"");
-                TakePackLoader(packTarget, std::wstring(L"forge"), forgeVersion, profileFamily);
+                const std::wstring forgeVersion = deps.GetNamedString(L"forge", L"").c_str();
+                TakePackLoader(packTarget, L"forge", forgeVersion, profileFamily);
             }
             if (deps.HasKey(L"fabric-loader")) {
-                const std::wstring fabricVersion = deps.GetNamedString(L"fabric-loader", L"");
-                TakePackLoader(packTarget, std::wstring(L"fabric-loader"), fabricVersion, profileFamily);
+                const std::wstring fabricVersion = deps.GetNamedString(L"fabric-loader", L"").c_str();
+                TakePackLoader(packTarget, L"fabric-loader", fabricVersion, profileFamily);
             }
             if (deps.HasKey(L"quilt-loader")) {
-                const std::wstring quiltVersion = deps.GetNamedString(L"quilt-loader", L"");
-                TakePackLoader(packTarget, std::wstring(L"quilt-loader"), quiltVersion, profileFamily);
+                const std::wstring quiltVersion = deps.GetNamedString(L"quilt-loader", L"").c_str();
+                TakePackLoader(packTarget, L"quilt-loader", quiltVersion, profileFamily);
             }
         } else {
             const JsonObject pack = JsonObject::Parse(winrt::to_hstring(manifestJson));
             const JsonObject mc = pack.GetNamedObject(L"minecraft");
-            const std::wstring packMinecraft = mc.GetNamedString(L"version", L"");
+            const std::wstring packMinecraft = mc.GetNamedString(L"version", L"").c_str();
             packTarget.minecraftVersion = packMinecraft;
             const JsonArray loaders = mc.GetNamedArray(L"modLoaders");
             const uint32_t loaderCount = loaders ? loaders.Size() : 0;
@@ -227,7 +227,7 @@ bool InstallModpackFromFile(
                 auto v = loaders.GetAt(i);
                 if (v.ValueType() != JsonValueType::Object) continue;
                 // CurseForge ids look like "neoforge-21.1.72" or "forge-47.2.0"
-                const std::wstring id = v.GetObject().GetNamedString(L"id", L"");
+                const std::wstring id = v.GetObject().GetNamedString(L"id", L"").c_str();
                 if (id.empty()) continue;
                 const size_t dash = id.find(L'-');
                 if (dash == std::wstring::npos) continue;
