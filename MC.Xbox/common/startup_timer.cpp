@@ -58,8 +58,7 @@ long long ElapsedMsLocked() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(now - g_begin).count();
 }
 
-void MarkLocked(const wchar_t* phase) {
-    const std::wstring name = (phase && *phase) ? std::wstring(phase) : std::wstring(L"unnamed");
+void MarkLocked(const std::wstring& name) {
     const long long ms = ElapsedMsLocked();
     const long long delta = g_marks.empty() ? ms : (ms - g_lastMs);
 
@@ -118,7 +117,7 @@ void Mark(const wchar_t* phase) {
         g_begin = std::chrono::steady_clock::now();
         g_lastMs = 0;
     }
-    MarkLocked(phase);
+    MarkLocked((phase && *phase) ? std::wstring(phase) : std::wstring(L"unnamed"));
 }
 
 bool MarkOnce(const wchar_t* phase) {
