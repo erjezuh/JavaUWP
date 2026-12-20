@@ -62,6 +62,10 @@ bool SeedLocalRuntime(
     const std::wstring& localDir,
     const RuntimeSeedProgressCallback& progress = RuntimeSeedProgressCallback());
 bool CopyDirectoryContentsAlways(const std::wstring& src, const std::wstring& dst);
+
+// Copies only files whose size or timestamp differs from the source. Used for the
+// bundled artefacts that were being rewritten on every single launch.
+bool SyncDirectoryContents(const std::wstring& src, const std::wstring& dst);
 int DeleteBanditControllerModsFromDir(const std::wstring& modsDir);
 int DeleteControlifyModsFromDir(const std::wstring& modsDir);
 std::wstring PrepareEffectiveBundledModsDir(

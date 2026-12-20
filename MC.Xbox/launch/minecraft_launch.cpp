@@ -7,6 +7,7 @@
 #include "loader.h"
 #include "loader_common.h"
 #include "launch_diagnostics.h"
+#include "startup_timer.h"
 #include "neoforge.h"
 #include "launcher_common.h"
 #include "mod_defaults.h"
@@ -25,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cwctype>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -264,6 +266,50 @@ static void LogTextFileTail(const std::wstring& path, const wchar_t* label, DWOR
     WriteLogF(L"%s tail (%u bytes):\n%s", label ? label : L"log file", static_cast<unsigned>(bytesRead), wide.c_str());
 }
 
+// Milestones the game itself prints, matched against the tailed log. They turn
+// "Minecraft init" into named phases without touching a single mod, and they are
+// the only honest way to say where the remaining time goes once the JVM is up.
+struct StartupMilestone {
+    const wchar_t* phase;
+    const wchar_t* first;
+    const wchar_t* second;
+};
+
+static const StartupMilestone kStartupMilestones[] = {
+    { L"game bootstrap",      L"loading minecraft ",       nullptr },
+    { L"modlauncher start",   L"modlauncher running",      nullptr },
+    { L"mod discovery",       L"found mod file",           nullptr },
+    { L"mod list ready",      L"loading ",                 L" mods" },
+    { L"data freeze",         L"freezing data",            nullptr },
+    { L"resource reload",     L"reloading resourcemanager", nullptr },
+    { L"texture atlases",     L"created:",                 L"atlas" },
+    { L"main menu ready",     L"sound engine started",     nullptr },
+    { L"main menu ready",     L"openal initialized",       nullptr },
+};
+
+static std::wstring ToLowerForMilestones(const std::wstring& text) {
+    std::wstring lower = text;
+    for (wchar_t& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
+    return lower;
+}
+
+static void ScanLogForStartupMilestones(const std::wstring& label, const std::wstring& text) {
+    if (label != L"latest.log" || text.empty()) return;
+
+    static std::mutex milestoneMutex;
+    static std::wstring carry;
+    std::lock_guard<std::mutex> lock(milestoneMutex);
+    std::wstring window = carry + text;
+    if (window.size() > 256) carry = window.substr(window.size() - 256);
+
+    const std::wstring lower = ToLowerForMilestones(window);
+    for (const StartupMilestone& milestone : kStartupMilestones) {
+        if (lower.find(milestone.first) == std::wstring::npos) continue;
+        if (milestone.second && lower.find(milestone.second) == std::wstring::npos) continue;
+        startup::MarkOnce(milestone.phase);
+    }
+}
+
 static void LogUtf8Chunk(const std::wstring& label, const char* data, DWORD length) {
     if (!data || length == 0) return;
 
@@ -285,6 +331,7 @@ static void LogUtf8Chunk(const std::wstring& label, const char* data, DWORD leng
         wide.pop_back();
     }
     if (!wide.empty()) {
+        ScanLogForStartupMilestones(label, wide);
         WriteLogF(L"%s:\n%s", label.empty() ? L"log" : label.c_str(), wide.c_str());
     }
 }
@@ -978,7 +1025,7 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     if ((loaderId == LoaderId::Forge || loaderId == LoaderId::NeoForge || loaderId == LoaderId::Cleanroom) &&
         !bundledModsDir.empty() &&
         DirectoryExists(bundledModsDir)) {
-        CopyDirectoryContentsAlways(bundledModsDir, userModsDir);
+        SyncDirectoryContents(bundledModsDir, userModsDir);
         WriteLogF(L"Synced bundled loader mods from %s to %s", bundledModsDir.c_str(), userModsDir.c_str());
     }
     const int earlyBlockedRemoved = PurgeBlockedModsFromDir(exeDir, userModsDir);
@@ -1057,7 +1104,12 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     vmOptionStorage.reserve(64);
     // 5120 MB app budget on series s dev mode, so a 3G heap that never resizes fits
     vmOptionStorage.push_back("-Xmx3G");
-    vmOptionStorage.push_back("-Xms512M");
+    // A 100 mod pack allocates most of its heap while the loader is registering
+    // blocks, items and models. Starting at 512M made G1 grow the heap in steps
+    // during exactly that window, so the launcher commits the size the pack ends up
+    // using anyway. -Xmx is unchanged: this is about when the memory is committed,
+    // not how much is allowed.
+    vmOptionStorage.push_back("-Xms2G");
     vmOptionStorage.push_back("-XX:MaxDirectMemorySize=512M");
 
     // ignoreUnrecognized is JNI_FALSE, so a typo in jvm_args.txt would stop it booting
@@ -1071,7 +1123,13 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     vmOptionStorage.push_back("-XX:G1HeapRegionSize=32M");
     // hsperfdata is mmapped and rewritten every collection, on console storage that is a frame hitch
     vmOptionStorage.push_back("-XX:+PerfDisableSharedMem");
-    WriteLog(L"JVM heap: -Xmx3G -Xms512M -XX:MaxDirectMemorySize=512M, G1 at 50ms pause target");
+    // reference processing off the main thread: mod loading keeps thousands of
+    // class loader references alive and the serial phase showed up in the launch log
+    vmOptionStorage.push_back("-XX:+ParallelRefProcEnabled");
+    // mods and forge still call System.gc() in a few places; a full collection in
+    // the middle of startup costs seconds and gains nothing
+    vmOptionStorage.push_back("-XX:+DisableExplicitGC");
+    WriteLog(L"JVM heap: -Xmx3G -Xms2G -XX:MaxDirectMemorySize=512M, G1 at 50ms pause target, parallel ref processing, explicit GCs ignored");
     vmOptionStorage.push_back("--enable-native-access=ALL-UNNAMED");
     // Run before Minecraft/ForgeRust so Java-level temp access checks are captured
     // independently of the native Win32 write probe above.
@@ -1201,7 +1259,7 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
             L"#\n"
             L"# These are appended after the launcher's own options, so anything set here\n"
             L"# overrides the built in value. The built ins are:\n"
-            L"#   -Xmx3G -Xms512M -XX:MaxDirectMemorySize=512M\n"
+            L"#   -Xmx3G -Xms2G -XX:MaxDirectMemorySize=512M\n"
             L"#   -XX:+UseG1GC -XX:+PerfDisableSharedMem\n"
             L"#   -XX:MaxGCPauseMillis=50 -XX:G1NewSizePercent=20\n"
             L"#   -XX:G1ReservePercent=20 -XX:G1HeapRegionSize=32M\n"
@@ -1307,6 +1365,7 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
         Tr(L"Loading the embedded JVM."),
         0.24f);
 
+    startup::Mark(L"jvm preload");
     HMODULE jvmModule = nullptr;
     if (!PreloadJvm(exeDir, jreDir, packagedJreRelativeDir, nativesDir, &jvmModule)) {
         return false;
@@ -1332,7 +1391,9 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
 
     JavaVM* vm = nullptr;
     JNIEnv* env = nullptr;
+    startup::Mark(L"jvm create start");
     const jint createResult = createJavaVm(&vm, reinterpret_cast<void**>(&env), &vmArgs);
+    startup::Mark(L"jvm created");
     WriteLogF(L"JNI_CreateJavaVM => %d", createResult);
     if (createResult != JNI_OK || !vm || !env) {
         return false;
@@ -1355,6 +1416,7 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
         DestroyEmbeddedJvm(vm, env);
         return false;
     }
+    startup::Mark(L"loader artifacts ready");
     reportProgress(
         (TrFormat(L"Loading {0}", { loaderLabel })).c_str(),
         Tr(L"Loader artifacts are ready. Minecraft main is starting next."),
@@ -1469,6 +1531,7 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
         }
     });
 
+    startup::Mark(L"main invoked");
     env->CallStaticVoidMethod(mainClass, mainMethod, argv);
     javaMainRunning.store(false);
     if (javaMainWatchdog.joinable()) {

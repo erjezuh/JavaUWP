@@ -39,6 +39,7 @@
 #include "loader.h"
 #include "runtime_manager.h"
 #include "minecraft_launch.h"
+#include "startup_timer.h"
 #include "telemetry.h"
 #include "update_check.h"
 
@@ -569,6 +570,9 @@ public:
             if (clf) fclose(clf);
         }
 
+        startup::SetReportDirectory(g_logDir);
+        startup::Start(L"launcher start");
+        startup::Mark(L"launcher ready");
         SetCurrentDirectoryW(exeDir.c_str());
         SetEnvironmentVariableW(L"MC_RUNTIME_DIR", exeDir.c_str());
         SetEnvironmentVariableW(L"MC_LOG_DIR", g_logDir.c_str());
@@ -624,6 +628,8 @@ public:
             const MainMenuAction menuAction = ShowMainMenu(g_authWindow.Get(), authConfig, exeDir);
             if (menuAction == MainMenuAction::Play) {
                 if (RemoteFileImportRunning()) continue;
+                startup::BeginLaunch(L"play");
+                startup::Mark(L"play pressed");
                 break;
             }
             if (menuAction == MainMenuAction::RepairDownloads) {
@@ -638,6 +644,7 @@ public:
         }
 
         EnsureProfilesInitialized(exeDir);
+        startup::Mark(L"profile resolved");
         const Profile selectedProfile = GetProfileById(exeDir, GetActiveProfileId(exeDir));
         const LaunchTarget selectedTarget = ResolveProfileTarget(exeDir, selectedProfile);
         WriteLogF(L"Selected profile id=%s name=%s target=%s minecraft=%s loader=%s loaderVersion=%s",
@@ -746,6 +753,7 @@ public:
                 Tr(L"Validating Minecraft downloads"),
                 0.0f);
 
+            startup::Mark(L"runtime verify start");
             int downloadAttempt = 0;
             bool downloadCancelled = false;
             std::wstring lastDownloadStatus, lastDownloadDetail;
@@ -791,6 +799,7 @@ public:
             }
 
             if (downloadCancelled) continue;
+            startup::Mark(L"runtime verify done");
             SleepWithAuthUi(downloadRenderer, downloadState, 250);
         }
 
@@ -898,6 +907,7 @@ public:
             if (i > 0) cp += L";";
             cp += fwd(jars[i]);
         }
+        startup::Mark(L"classpath built");
         WriteLog(L"Launching embedded JVM");
         const std::vector<std::wstring> launchLogPaths = {
             g_logDir + L"\\mc_launch.log",
@@ -993,6 +1003,8 @@ public:
             continue;
         }
         g_minecraftRunning.store(false);
+        startup::Mark(L"session ended");
+        startup::WriteReport();
         WriteLog(L"Minecraft session ended; returning to main menu");
         SetCurrentDirectoryW(exeDir.c_str());
         PublishCoreWindowProperty(g_authWindow.Get());

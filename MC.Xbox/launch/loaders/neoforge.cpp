@@ -460,8 +460,10 @@ void NeoForgeFinalizeVersionInfo(
 
 void NeoForgeBeforeLaunch(const LoaderPreLaunchContext& ctx) {
     if (DirectoryExists(ctx.packagedLibrariesDir)) {
-        CopyDirectoryContentsAlways(ctx.packagedLibrariesDir, ctx.sharedGameDir + L"\\libraries");
-        WriteLogF(L"Deployed bundled NeoForge client artifacts into %s\\libraries with overwrite", ctx.sharedGameDir.c_str());
+        // Size and timestamp decide; rewriting the whole patched client, the srg jar
+        // and the mappings on every launch cost more than the loader itself does.
+        SyncDirectoryContents(ctx.packagedLibrariesDir, ctx.sharedGameDir + L"\\libraries");
+        WriteLogF(L"Deployed bundled NeoForge client artifacts into %s\\libraries (only files that changed)", ctx.sharedGameDir.c_str());
     }
     const std::wstring neoForgeVersion = NeoForgeVersionFromLaunchVersion(ctx.versionInfo.launchVersion);
     const std::wstring neoFormVersion = !ctx.versionInfo.neoFormVersion.empty()

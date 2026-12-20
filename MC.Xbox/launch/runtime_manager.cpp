@@ -10,7 +10,11 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cwctype>
 #include <fstream>
+#include <map>
 #include <functional>
 #include <mutex>
 #include <sstream>
@@ -162,6 +166,11 @@ static bool CopyDirectoryContentsIfNeeded(const std::wstring& src, const std::ws
 
 bool CopyDirectoryContentsAlways(const std::wstring& src, const std::wstring& dst) {
     return CopyDirectoryTree(src, dst);
+}
+
+bool SyncDirectoryContents(const std::wstring& src, const std::wstring& dst) {
+    if (!DirectoryExists(src)) return true;
+    return CopyDirectoryContentsIfNeeded(src, dst);
 }
 
 static bool IsBanditControllerJarName(const std::wstring& fileName) {
@@ -551,6 +560,223 @@ static void MarkDownloadManifestCurrent(const std::wstring& manifestPath, const 
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Runtime verification index
+//
+// Every launch used to hash the whole runtime manifest: a 1.21.1 install is a few
+// thousand files and several hundred megabytes of assets, read from LocalState
+// one file at a time before Minecraft even started. The index keeps the size,
+// write time and sha1 that were confirmed for each file, so a file whose size and
+// write time still match the entry that was hashed is trusted instead of re-read.
+// Anything that does not match is hashed again, and a manifest whose stamp
+// differs (a new build) invalidates the whole index.
+// ---------------------------------------------------------------------------
+
+struct VerifyIndexEntry {
+    unsigned long long size = 0;
+    unsigned long long mtime = 0;
+    std::string sha1;
+};
+
+using VerifyIndex = std::map<std::wstring, VerifyIndexEntry>;
+
+struct VerifyFileState {
+    bool verified = false;
+    unsigned long long size = 0;
+    unsigned long long mtime = 0;
+};
+
+static std::wstring VerifyIndexDir(const std::wstring& runtimeRoot) {
+    return runtimeRoot + L"\\.verified";
+}
+
+static std::wstring VerifyIndexPath(const std::wstring& runtimeRoot, const std::wstring& targetId) {
+    std::wstring safe;
+    for (wchar_t ch : targetId) {
+        safe += (iswalnum(ch) || ch == L'-' || ch == L'_' || ch == L'.') ? ch : L'_';
+    }
+    if (safe.empty()) safe = L"target";
+    return VerifyIndexDir(runtimeRoot) + L"\\" + safe + L".tsv";
+}
+
+static bool StatVerifyFile(const std::wstring& path, unsigned long long& size, unsigned long long& mtime) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(RuntimeIoPath(path).c_str(), GetFileExInfoStandard, &data)) return false;
+    if (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
+    size = (static_cast<unsigned long long>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    mtime = (static_cast<unsigned long long>(data.ftLastWriteTime.dwHighDateTime) << 32) |
+        data.ftLastWriteTime.dwLowDateTime;
+    return true;
+}
+
+// Returns false when there is no usable index (missing, unreadable, another
+// manifest stamp or a half written file). Callers then verify by hash, which is
+// always correct and only slower.
+static bool LoadVerifyIndex(
+    const std::wstring& runtimeRoot,
+    const std::wstring& targetId,
+    const std::wstring& manifestPath,
+    VerifyIndex& index) {
+    index.clear();
+    std::string body;
+    {
+        FILE* f = nullptr;
+        if (_wfopen_s(&f, RuntimeIoPath(VerifyIndexPath(runtimeRoot, targetId)).c_str(), L"rb") != 0 || !f) {
+            return false;
+        }
+        char buffer[64 * 1024];
+        size_t read = 0;
+        while ((read = fread(buffer, 1, sizeof(buffer), f)) > 0) body.append(buffer, read);
+        fclose(f);
+    }
+    if (body.empty()) return false;
+
+    std::istringstream stream(body);
+    std::string line;
+    if (!std::getline(stream, line)) return false;
+    const std::string expectedHeader = "verifyIndex=1 stamp=";
+    if (line.compare(0, expectedHeader.size(), expectedHeader) != 0) return false;
+
+    std::string manifestSha1;
+    Sha1File(manifestPath, &manifestSha1);
+    if (line.substr(expectedHeader.size()) != manifestSha1) {
+        WriteLog(L"Verification index belongs to another manifest; hashing the runtime");
+        return false;
+    }
+
+    size_t parsed = 0;
+    while (std::getline(stream, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        const size_t firstTab = line.find('\t');
+        if (firstTab == std::string::npos) return false;
+        const size_t secondTab = line.find('\t', firstTab + 1);
+        if (secondTab == std::string::npos) return false;
+        const size_t thirdTab = line.find('\t', secondTab + 1);
+        if (thirdTab == std::string::npos) return false;
+
+        VerifyIndexEntry entry;
+        try {
+            entry.size = std::stoull(line.substr(firstTab + 1, secondTab - firstTab - 1));
+            entry.mtime = std::stoull(line.substr(secondTab + 1, thirdTab - secondTab - 1));
+        } catch (...) {
+            return false;
+        }
+        entry.sha1 = line.substr(thirdTab + 1);
+        index[a2w(line.substr(0, firstTab).c_str())] = entry;
+        ++parsed;
+    }
+
+    if (parsed == 0) return false;
+    WriteLogF(L"Verification index loaded entries=%zu", parsed);
+    return true;
+}
+
+static void SaveVerifyIndex(
+    const std::wstring& runtimeRoot,
+    const std::wstring& targetId,
+    const std::wstring& manifestPath,
+    const std::vector<DownloadManifestEntry>& entries,
+    const std::vector<std::wstring>& finalPaths) {
+    std::string manifestSha1;
+    Sha1File(manifestPath, &manifestSha1);
+
+    std::string body = "verifyIndex=1 stamp=" + manifestSha1 + "\n";
+    for (size_t i = 0; i < entries.size(); ++i) {
+        unsigned long long size = 0;
+        unsigned long long mtime = 0;
+        if (!StatVerifyFile(finalPaths[i], size, mtime)) continue;
+        body += w2a(entries[i].relativePath);
+        body += '\t';
+        body += std::to_string(size);
+        body += '\t';
+        body += std::to_string(mtime);
+        body += '\t';
+        body += entries[i].sha1;
+        body += '\n';
+    }
+
+    if (!EnsureDirectoryTree(VerifyIndexDir(runtimeRoot))) {
+        WriteLogF(L"Could not create verification index directory err=%u", GetLastError());
+        return;
+    }
+    const std::wstring path = VerifyIndexPath(runtimeRoot, targetId);
+    const std::wstring temp = path + L".tmp";
+    DeleteFileW(RuntimeIoPath(temp).c_str());
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, RuntimeIoPath(temp).c_str(), L"wb") != 0 || !f) {
+        WriteLogF(L"Could not write verification index err=%u", GetLastError());
+        return;
+    }
+    fwrite(body.data(), 1, body.size(), f);
+    fclose(f);
+    if (!MoveFileExW(RuntimeIoPath(temp).c_str(), RuntimeIoPath(path).c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        WriteLogF(L"Could not replace verification index err=%u", GetLastError());
+        DeleteFileW(RuntimeIoPath(temp).c_str());
+    }
+}
+
+// Hashes only what the index cannot answer, on several threads. The progress
+// callback runs on the calling thread: it draws the launch screen.
+static void VerifyManifestEntries(
+    const std::vector<DownloadManifestEntry>& entries,
+    const std::vector<std::wstring>& finalPaths,
+    const VerifyIndex* index,
+    std::vector<VerifyFileState>& states,
+    const std::function<void(size_t done, size_t total)>& onProgress) {
+    const size_t count = entries.size();
+    states.assign(count, VerifyFileState());
+    std::atomic<size_t> next{0};
+    std::atomic<size_t> done{0};
+
+    unsigned workers = static_cast<unsigned>((std::thread::hardware_concurrency() == 0)
+        ? 4u : (std::thread::hardware_concurrency() + 1) / 2);
+    workers = (std::max)(2u, (std::min)(8u, workers));
+    if (count < 32) workers = 1;
+
+    auto workerProc = [&]() {
+        for (;;) {
+            const size_t i = next.fetch_add(1);
+            if (i >= count) return;
+            const DownloadManifestEntry& entry = entries[i];
+            VerifyFileState state;
+            if (StatVerifyFile(finalPaths[i], state.size, state.mtime) && state.size == entry.size) {
+                bool trusted = false;
+                if (index) {
+                    const auto it = index->find(entry.relativePath);
+                    if (it != index->end() &&
+                        it->second.size == state.size &&
+                        it->second.mtime == state.mtime &&
+                        !it->second.sha1.empty() &&
+                        ToLowerAscii(it->second.sha1) == ToLowerAscii(entry.sha1)) {
+                        trusted = true;
+                    }
+                }
+                state.verified = trusted ||
+                    (!entry.sha1.empty() && FileMatchesSha1(finalPaths[i], entry.sha1));
+            }
+            states[i] = state;
+            done.fetch_add(1);
+        }
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve(workers);
+    for (unsigned i = 0; i < workers; ++i) threads.emplace_back(workerProc);
+
+    for (;;) {
+        const size_t finished = done.load();
+        if (onProgress) onProgress(finished, count);
+        if (finished >= count) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(120));
+    }
+    for (std::thread& thread : threads) {
+        if (thread.joinable()) thread.join();
+    }
+    if (onProgress) onProgress(count, count);
+}
+
 static constexpr int kDownloadFileAttempts = 5;
 static constexpr DWORD kDownloadRetryBaseDelayMs = 750;
 
@@ -844,32 +1070,45 @@ bool EnsureRuntimeDownloads(
     WriteLogF(L"Download manifest entries=%zu totalBytes=%llu", entries.size(), totalBytes);
     if (progress) progress(Tr(L"Preparing download"), totalText.c_str(), 0.0f);
 
+    std::vector<std::wstring> finalPaths(entries.size());
     for (size_t i = 0; i < entries.size(); ++i) {
-        const auto& entry = entries[i];
-        const std::wstring finalPath = JoinRuntimeRelativePath(runtimeRoot, entry.relativePath);
-        if (finalPath.empty()) {
-            WriteLogF(L"Invalid manifest relative path: %s", entry.relativePath.c_str());
+        finalPaths[i] = JoinRuntimeRelativePath(runtimeRoot, entries[i].relativePath);
+        if (finalPaths[i].empty()) {
+            WriteLogF(L"Invalid manifest relative path: %s", entries[i].relativePath.c_str());
             return false;
         }
+    }
 
-        if (!options.forceRepair && FileMatchesSha1(finalPath, entry.sha1)) {
+    // forceRepair skips the index on purpose: the player asked for a full recheck
+    VerifyIndex verifyIndex;
+    const bool haveIndex = !options.forceRepair &&
+        LoadVerifyIndex(runtimeRoot, targetId, manifestPath, verifyIndex);
+
+    std::vector<VerifyFileState> states;
+    VerifyManifestEntries(entries, finalPaths, haveIndex ? &verifyIndex : nullptr, states,
+        [&](size_t doneFiles, size_t totalFiles) {
+            if (!progress) return;
+            const float ratio = totalFiles > 0
+                ? static_cast<float>(static_cast<double>(doneFiles) / static_cast<double>(totalFiles))
+                : 0.0f;
+            const std::wstring detail = TrFormat(L"{0}/{1} files", {
+                std::to_wstring(doneFiles), std::to_wstring(totalFiles) });
+            progress(Tr(L"Checking installed files"), detail.c_str(), ratio);
+        });
+
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (states[i].verified) {
             ++verified;
-            completedBytes += entry.size;
-            if (progress && (verified < 25 || verified % 100 == 0 || verified == entries.size())) {
-                const float ratio = totalBytes > 0
-                    ? static_cast<float>(static_cast<double>(completedBytes) / static_cast<double>(totalBytes))
-                    : static_cast<float>(static_cast<double>(verified) / static_cast<double>(entries.size()));
-                const std::wstring detail = formatDownloadDetail(verified, completedBytes);
-                progress(Tr(L"Checking installed files"), detail.c_str(), ratio);
-            }
+            completedBytes += entries[i].size;
             continue;
         }
-
         missing.push_back(i);
     }
+    WriteLogF(L"Runtime verify pass indexUsed=%d verified=%zu missing=%zu", haveIndex ? 1 : 0, verified, missing.size());
 
     if (missing.empty()) {
         WriteLogF(L"Download pass complete verified=%zu downloaded=0", verified);
+        SaveVerifyIndex(runtimeRoot, targetId, manifestPath, entries, finalPaths);
         MarkDownloadManifestCurrent(manifestPath, runtimeRoot, targetId);
         if (progress) progress(Tr(L"Download complete"), Tr(L"Launching Minecraft"), 1.0f);
         return true;
@@ -1067,6 +1306,7 @@ bool EnsureRuntimeDownloads(
     }
 
     WriteLogF(L"Download pass complete verified=%zu downloaded=%zu", verified, downloaded);
+    SaveVerifyIndex(runtimeRoot, targetId, manifestPath, entries, finalPaths);
     MarkDownloadManifestCurrent(manifestPath, runtimeRoot, targetId);
     if (progress) progress(Tr(L"Download complete"), Tr(L"Launching Minecraft"), 1.0f);
     return true;

@@ -681,5 +681,6 @@
   "{0} already up to date": "{0} already up to date",
   "{0} skipped": "{0} skipped",
   "{0} failed": "{0} failed",
-  "Updating {0} ({1}/{2})": "Updating {0} ({1}/{2})"
+  "Updating {0} ({1}/{2})": "Updating {0} ({1}/{2})",
+  "{0}/{1} files": "{0}/{1} files"
 }
