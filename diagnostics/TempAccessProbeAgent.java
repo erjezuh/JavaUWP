@@ -12,7 +12,7 @@ public final class TempAccessProbeAgent {
     private TempAccessProbeAgent() {}
 
     public static void premain(String args, Instrumentation instrumentation) {
-        log("AGENT_START version=1");
+        log("AGENT_START version=2");
         probeDirectory("java.io.tmpdir", System.getProperty("java.io.tmpdir"));
         probeDirectory("jna.tmpdir", System.getProperty("jna.tmpdir"));
         probeDirectory("user.home", System.getProperty("user.home"));
@@ -23,6 +23,14 @@ public final class TempAccessProbeAgent {
             log("JNA_CLASS=UNAVAILABLE " + describe(t));
         }
         log("AGENT_END");
+        // Installed last and in its own try block: the profiler is a diagnostic, the
+        // temp-directory probes above are the reason this agent exists, and neither may
+        // take the launch down with it.
+        try {
+            StartupProfiler.install();
+        } catch (Throwable t) {
+            log("PROFILER_INSTALL_FAILED " + describe(t));
+        }
     }
 
     private static void probeDirectory(String label, String raw) {

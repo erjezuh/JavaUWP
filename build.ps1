@@ -509,20 +509,23 @@ Ensure-Dir (Join-Path $pkg "runtime\bundled-mods")
 Ensure-Dir (Join-Path $pkg "runtime\libraries")
 # Build a small Java agent that records the exact temp-directory operations supported by
 # the Xbox UWP filesystem. It runs before Minecraft/ForgeRust and writes to redirected stderr.
-$diagnosticSource = Join-Path $root "diagnostics\TempAccessProbeAgent.java"
+# Every .java in diagnostics\ is compiled into the one agent jar: TempAccessProbeAgent
+# is the Premain-Class and StartupProfiler is the startup sampler it installs.
+$diagnosticSources = @(Get-ChildItem -Path (Join-Path $root "diagnostics") -Filter *.java -File |
+    Sort-Object Name | Select-Object -ExpandProperty FullName)
 $diagnosticBuild = Join-Path $buildDir "diagnostics\temp-access-probe"
 $diagnosticClasses = Join-Path $diagnosticBuild "classes"
 $diagnosticJar = Join-Path $diagnosticBuild "temp-access-probe.jar"
 $diagnosticManifest = Join-Path $diagnosticBuild "MANIFEST.MF"
 $diagnosticJavac = Join-Path $jre21Src "bin\javac.exe"
 $diagnosticJarTool = Join-Path $jre21Src "bin\jar.exe"
-if (-not (Test-Path $diagnosticSource)) { throw "Temp access diagnostic source missing: $diagnosticSource" }
+if ($diagnosticSources.Count -eq 0) { throw "Diagnostic agent sources missing in $(Join-Path $root "diagnostics")" }
 if (-not (Test-Path $diagnosticJavac) -or -not (Test-Path $diagnosticJarTool)) {
     throw "JDK 21 compiler/jar tools are required for the temp access diagnostic agent."
 }
 Remove-Item -Recurse -Force $diagnosticBuild -ErrorAction SilentlyContinue
 Ensure-Dir $diagnosticClasses
-& $diagnosticJavac --release 21 -proc:none -d $diagnosticClasses $diagnosticSource
+& $diagnosticJavac --release 21 -proc:none -d $diagnosticClasses @diagnosticSources
 if ($LASTEXITCODE -ne 0) { throw "Temp access diagnostic agent compilation failed." }
 "Premain-Class: banditvault.diagnostics.TempAccessProbeAgent`r`nCan-Redefine-Classes: false`r`n" |
     Set-Content -Path $diagnosticManifest -Encoding ascii

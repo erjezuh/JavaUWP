@@ -8,6 +8,7 @@
 #include "loader_common.h"
 #include "launch_diagnostics.h"
 #include "startup_timer.h"
+#include "startup_report.h"
 #include "neoforge.h"
 #include "launcher_common.h"
 #include "mod_defaults.h"
@@ -155,6 +156,14 @@ static std::wstring LaunchLocalTimeText() {
     return text;
 }
 
+// Wall clock in unix milliseconds, from the same system clock the game logs use.
+// The startup traces are stamped with std::chrono in the JVM and with startup::
+// offsets in the launcher; this is the bridge the gap report needs to line them up.
+static long long NowUnixMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
 static const ULONGLONG kLogTailerFastWindowMs = 120000;
 static const DWORD kLogTailerFastPollMs = 250;
 static const DWORD kLogTailerIdlePollMs = 2000;
@@ -287,6 +296,14 @@ struct StartupMilestone {
 static const StartupMilestone kStartupMilestones[] = {
     { L"game bootstrap",      L"loading minecraft ",       nullptr },
     { L"modlauncher start",   L"modlauncher running",      nullptr },
+    // The three silences 1.0.25.27 ranked are bounded by these lines. Naming them
+    // turns "37.9 s of nothing" into "mixin configs applied" without a single
+    // change to what the game logs or when.
+    { L"mixin java 21",       L"compatibility level java_21", nullptr },
+    { L"launch target",       L"launching target 'forgeclient'", nullptr },
+    { L"mixin java 17",       L"compatibility level set to java_17", nullptr },
+    { L"lwjgl backend",       L"backend library: lwjgl",     nullptr },
+    { L"narrator loaded",     L"narrator library",           nullptr },
     { L"mod discovery",       L"found mod file",           nullptr },
     { L"mod list ready",      L"loading ",                 L" mods" },
     { L"mod construction",    L"mod construction took",    nullptr },
@@ -332,6 +349,16 @@ long long g_timelineLastMs = 0;
 std::wstring g_timelineLastLine;
 std::vector<TimelineGap> g_timelineGaps;
 bool g_timelineFlushed = false;
+// One pair of readings is all the gap report needs to place the launcher timeline on
+// the wall clock. The sampler writes wall clock and the JVM logs write JVM uptime, so
+// without this the four traces cannot be joined.
+bool g_timelineClockSet = false;
+long long g_timelineAnchorElapsedMs = 0;
+long long g_timelineAnchorWallMs = 0;
+// startup::ElapsedMs() immediately before JNI_CreateJavaVM. Fallback clock for the
+// JVM logs when the sampler is disabled: off by the time the VM takes to boot, which
+// does not matter for silences measured in seconds.
+long long g_jvmCreateElapsedMs = 0;
 
 constexpr long long kTimelineMaxBytes = 16LL * 1024 * 1024;
 constexpr size_t kTimelineGapCount = 12;
@@ -355,6 +382,12 @@ static void RememberTimelineGap(long long gapMs, const std::wstring& before, con
 static void RecordStartupTimelineText(const std::wstring& text) {
     std::lock_guard<std::mutex> lock(g_timelineMutex);
     if (g_timelineDisabled) return;
+
+    if (!g_timelineClockSet) {
+        g_timelineClockSet = true;
+        g_timelineAnchorElapsedMs = startup::ElapsedMs();
+        g_timelineAnchorWallMs = NowUnixMs();
+    }
 
     if (!g_timelineOpened) {
         g_timelineOpened = true;
@@ -417,6 +450,57 @@ static void FlushStartupTimelineGaps() {
     }
 }
 
+// Milliseconds since the last line of latest.log, or 0 while the game has written
+// nothing yet. A large number here is exactly the "silence" the timeline ranks.
+static long long StartupSilentMs() {
+    std::lock_guard<std::mutex> lock(g_timelineMutex);
+    if (g_timelineLastMs <= 0) return 0;
+    const long long now = startup::ElapsedMs();
+    return now > g_timelineLastMs ? now - g_timelineLastMs : 0;
+}
+
+static std::wstring LastTimelineLine() {
+    std::lock_guard<std::mutex> lock(g_timelineMutex);
+    return g_timelineLastLine;
+}
+
+static startup_report::Clock CurrentReportClock() {
+    startup_report::Clock clock;
+    clock.elapsedAtWallAnchorMs = g_timelineAnchorElapsedMs;
+    clock.wallAtAnchorMs = g_timelineAnchorWallMs;
+    clock.jvmCreateElapsedMs = g_jvmCreateElapsedMs;
+    return clock;
+}
+
+std::mutex g_gapReportMutex;
+
+static int WriteGapReportNow(const wchar_t* reason) {
+    const std::wstring directory = GetEnvVarString(L"MC_LOG_DIR");
+    if (directory.empty()) return -1;
+    std::lock_guard<std::mutex> lock(g_gapReportMutex);
+    const startup_report::Clock clock = CurrentReportClock();
+    const int windows = startup_report::WriteGapReport(directory, clock);
+    WriteLogF(L"startup gap report after %s: %d window(s) analysed, see startup_gap_report.txt",
+        reason ? reason : L"startup", windows);
+    return windows;
+}
+
+std::atomic<bool> g_gapReportScheduled{ false };
+
+// The useful moment is the end of the startup, not the end of the session: by then
+// every trace is complete and the game is idle, so reading a few megabytes cannot be
+// mistaken for a startup cost.
+static void ScheduleGapReport(const wchar_t* reason) {
+    bool expected = false;
+    if (!g_gapReportScheduled.compare_exchange_strong(expected, true)) return;
+    const std::wstring copy = reason ? reason : L"startup";
+    std::thread([copy]() {
+        // The JVM buffers its own log files; this also lets the main menu settle.
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        WriteGapReportNow(copy.c_str());
+    }).detach();
+}
+
 static void ScanLogForStartupMilestones(const std::wstring& label, const std::wstring& text) {
     if (label != L"latest.log" || text.empty()) return;
 
@@ -430,7 +514,8 @@ static void ScanLogForStartupMilestones(const std::wstring& label, const std::ws
     for (const StartupMilestone& milestone : kStartupMilestones) {
         if (lower.find(milestone.first) == std::wstring::npos) continue;
         if (milestone.second && lower.find(milestone.second) == std::wstring::npos) continue;
-        startup::MarkOnce(milestone.phase);
+        if (!startup::MarkOnce(milestone.phase)) continue;
+        if (std::wstring(milestone.phase) == L"main menu ready") ScheduleGapReport(L"main menu ready");
     }
 }
 
@@ -1258,6 +1343,24 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     vmOptionStorage.push_back("-XX:+DisableExplicitGC");
     WriteLogF(L"JVM heap: -Xmx3G %s -XX:MaxDirectMemorySize=512M, G1 at 50ms pause target, parallel ref processing, explicit GCs ignored",
         a2w(xmsOption.c_str()).c_str());
+    // 1.0.25.28 diagnostics: the JVM's own record of what it was doing while it was
+    // printing nothing. gc* answers "was it collecting", class+load answers "what was
+    // it loading and from which jar", safepoint answers "how long did the world stop".
+    // Both files land in LocalState next to the launcher logs, so latest.log stays
+    // readable, and a path HotSpot cannot open is a warning on stderr, never a failed
+    // launch. jvm_args.txt is applied after this, so either can be switched off with
+    // -Xlog:gc*=off / -Xlog:class+load=off without rebuilding.
+    // MC_LOG_DIR is the directory the timeline and the timing file already use, so the
+    // JVM traces go next to the report that reads them even if the launcher was
+    // started with a different root.
+    std::wstring traceDir = GetEnvVarString(L"MC_LOG_DIR");
+    if (traceDir.empty()) traceDir = launcherLogDir;
+    const std::wstring jvmGcLog = traceDir + L"\\jvm_gc.log";
+    const std::wstring jvmClassLog = traceDir + L"\\jvm_classes.log";
+    vmOptionStorage.push_back("-Xlog:gc*,safepoint=info:file=" + w2a(fwd(jvmGcLog)) + ":uptime,level,tags");
+    vmOptionStorage.push_back("-Xlog:class+load=info:file=" + w2a(fwd(jvmClassLog)) + ":uptime");
+    vmOptionStorage.push_back("-Dbanditvault.log.dir=" + w2a(fwd(traceDir)));
+    WriteLogF(L"JVM traces: %s and %s", jvmGcLog.c_str(), jvmClassLog.c_str());
     vmOptionStorage.push_back("--enable-native-access=ALL-UNNAMED");
     // Run before Minecraft/ForgeRust so Java-level temp access checks are captured
     // independently of the native Win32 write probe above.
@@ -1405,7 +1508,25 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
             L"# here will not stop the game starting. Check mc_launch.log for lines reading\n"
             L"# \"jvm_args.txt applying:\" to confirm what was actually picked up.\n"
             L"\n"
-            L"# Write a garbage collection log next to the other logs.\n"
+            L"# The GC log and the class load log are on by default since 1.0.25.28, in\n"
+            L"# LocalState\\logs\\current along with the rest of the startup traces. That\n"
+            L"# directory holds, per launch:\n"
+            L"#   startup_log_timeline.txt  every latest.log line with its offset\n"
+            L"#   startup_profile.txt       per-thread stacks, sampled every 100 ms\n"
+            L"#   jvm_gc.log                GC pauses and safepoints\n"
+            L"#   jvm_classes.log           every class load and the jar it came from\n"
+            L"#   startup_gap_report.txt    the joined result: each silence, with evidence\n"
+            L"#\n"
+            L"# Switch the sampler off (it is a stop-the-world sample, low priority, and its\n"
+            L"# own cost is written into the report):\n"
+            L"#-Dbanditvault.profile.seconds=0\n"
+            L"# Sample less often, if the profile file is too large:\n"
+            L"#-Dbanditvault.profile.intervalMs=250\n"
+            L"# Switch a trace off by tag; -Xlog settings add up, so this disables just one:\n"
+            L"#-Xlog:class+load=off\n"
+            L"#-Xlog:gc*=off\n"
+            L"\n"
+            L"# Any other garbage collection log of your own.\n"
             L"#-Xlog:gc:file=" + gcLogPath + L":time,uptime\n"
             L"\n"
             L"# The 50ms pause target is now a built in, measured on box: it took the worst\n"
@@ -1529,6 +1650,8 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     JavaVM* vm = nullptr;
     JNIEnv* env = nullptr;
     startup::Mark(L"jvm create start");
+    // Fallback anchor for the gap report if the sampler never wrote one.
+    g_jvmCreateElapsedMs = startup::ElapsedMs();
     const jint createResult = createJavaVm(&vm, reinterpret_cast<void**>(&env), &vmArgs);
     startup::Mark(L"jvm created");
     WriteLogF(L"JNI_CreateJavaVM => %d", createResult);
@@ -1639,9 +1762,30 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
         const HRESULT roHr = RoInitialize(RO_INIT_MULTITHREADED);
         unsigned seconds = 0;
         bool firstFrameSent = false;
+        int stallDumps = 0;
+        long long lastStallDumpMs = -1;
         while (javaMainRunning.load()) {
             std::this_thread::sleep_for(std::chrono::seconds(1));
             ++seconds;
+            // A hole of several seconds in latest.log is where a launch stalls, and the
+            // only honest way to say why is to look at the threads while it happens,
+            // not afterwards. Bounded on purpose: twelve dumps at most, twenty seconds
+            // apart, and only while the startup itself is still running.
+            {
+                const long long silentMs = StartupSilentMs();
+                const long long startupElapsedMs = startup::ElapsedMs();
+                if (stallDumps < 12 && silentMs >= 8000 && startupElapsedMs < 480000 &&
+                    (lastStallDumpMs < 0 || (startupElapsedMs - lastStallDumpMs) >= 20000)) {
+                    lastStallDumpMs = startupElapsedMs;
+                    ++stallDumps;
+                    std::wstring last = LastTimelineLine();
+                    if (last.size() > 80) last = last.substr(0, 80);
+                    wchar_t reason[512];
+                    swprintf(reason, 512, L"startup silent for %.1f s after: %s",
+                        static_cast<double>(silentMs) / 1000.0, last.c_str());
+                    DumpJavaThreadStacks(vm, reason);
+                }
+            }
             if (!firstFrameSent && ShimPresentedFrames() > presentedFramesAtLaunch) {
                 firstFrameSent = true;
                 telemetry::SendFirstFrame();
@@ -1683,6 +1827,7 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
         telemetry::SendExit();
         telemetry::EndLaunch();
         StopLogTailers();
+        WriteGapReportNow(L"return to launcher");
         DeleteFileW(CrashLaunchMarkerPath(exeDir).c_str());
         return true;
     }
@@ -1707,6 +1852,7 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     telemetry::SendExit();
     telemetry::EndLaunch();
     StopLogTailers();
+    WriteGapReportNow(L"session end");
     DeleteFileW(CrashLaunchMarkerPath(exeDir).c_str());
     return true;
 }

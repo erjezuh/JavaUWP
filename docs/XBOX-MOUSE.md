@@ -12,8 +12,9 @@ Build it with:
 
 That produces `output\BanditLauncher-EdgeSpoof_<version>.appx` signed by
 `signing\EdgeSpoof-DevMode.pfx`, with `output\EdgeSpoof-DevMode.cer` next to it.
-The CI verification workflow builds and publishes it as
-`BanditLauncher-EdgeSpoof.appx` in the same artifact as the normal package.
+The CI verification workflow builds both packages, validates both identities, and
+publishes **only** `BanditLauncher-EdgeSpoof_<version>.appx`: this is the package
+that runs on the console, so the artifact is a single file with nothing else in it.
 
 ## Why the identity matters
 

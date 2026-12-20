@@ -26,6 +26,18 @@ Notable changes to Bandit Launcher. Nightly packages are numbered by build revis
 
 ### Added
 
+**The launch now records what the JVM was doing while it printed nothing.** 1.0.25.27 could rank the silences in the startup log but not explain them, because a silence is exactly the period in which nothing is printed. Three traces are now taken during the launch and joined into `startup_gap_report.txt`, next to `mc_launch.log`:
+
+* `startup_profile.txt` — a sampler that ships inside the diagnostic agent the launcher already loads, so it exists in the JVM before ModLauncher opens a jar. It walks every live thread ten times a second and keeps the top frame plus the first frame that is not JDK plumbing, which is the one that names the class that asked for a wait. Stacks are de-duplicated, it never loads a class (it cannot initialise a mod or reorder what it measures), it runs on a minimum-priority daemon thread for at most six minutes and it writes its own cost in the footer: a stack sample is a safepoint, so the price is a measured 1–3 % rather than a guess.
+* `jvm_gc.log` — `-Xlog:gc*,safepoint=info`, so a stalled window can be told apart between "the JVM was collecting" and "the JVM stopped the world for something else".
+* `jvm_classes.log` — `-Xlog:class+load=info`, every class load with the jar it came from. That is what turns "eighteen thousand classes were loaded in the hole" into "twelve thousand of them came out of `mods/foo.jar`".
+
+`startup_gap_report.txt` joins those with the existing timeline: for every silence over one second, and for a named window covering mod construction, it prints the lines around the hole, the sampled thread share, the top frames, the class count per jar, the GC and safepoint time inside the window, and one verdict built only from those numbers — never from the name of a mod. It is written five seconds after `main menu ready` and again when the session ends. See [docs/STARTUP.md](docs/STARTUP.md).
+
+**Full thread dumps taken during a stall instead of after it.** A silence of eight seconds or more in `latest.log` during the startup now triggers a complete Java thread dump while it is happening, recorded in `mc_launch.log` with the silence length and the line before it. Twelve at most, twenty seconds apart: every one of them is a safepoint, which is also why the periodic dumps are unchanged.
+
+**Named marks for the three silences the console reported.** `mixin java 21`, `launch target`, `mixin java 17`, `lwjgl backend` and `narrator loaded` are now matched from the lines the game already prints, so the 37.9 s hole between `Compatibility level JAVA_21` and `Launching target 'forgeclient'`, the 32 s graphics hole and the 24.2 s mixin hole each get a named start and end in `startup_timing.txt` without a single mod being touched.
+
 **`startup_log_timeline.txt` and the slowest silences.** The phase marks say how long a stage took; they cannot say what happened inside it. The log tailer now writes every `latest.log` line with its millisecond offset to `startup_log_timeline.txt`, and at the end of the session the launcher ranks the largest silences between two consecutive lines into `startup_timing.txt`. A mod blocked on a socket, a lock or a 40 second class load shows up as a hole with the exact line and thread before it. Phase marks also cover mod construction, unfreeze and the load events.
 
 **Startup timing you can read after the fact.** Every launch writes `startup_timing.txt` next to `mc_launch.log`, one line per phase as it happens: launcher ready, play pressed, runtime verification, classpath, JVM preload, JVM creation, loader artefacts, main invocation, and then the phases the game itself reports in `latest.log` (game bootstrap, ModLauncher, mod discovery, mod list, data freeze, resource reload, texture atlases, main menu). The log watcher that feeds the launch screen does the matching, so nothing is injected into the game. A launch that hangs still leaves the record of how far it got. See [docs/STARTUP.md](docs/STARTUP.md).
@@ -51,6 +63,8 @@ Notable changes to Bandit Launcher. Nightly packages are numbered by build revis
 **Launcher clicks survive a slow frame.** The click latch required the previous frame to have seen the button up, so a press and release consumed in the same frame could be dropped, and the host state was only published after the first sample arrived.
 
 ### Changed
+
+**The verification artifact is a single APPX.** The Edge-identity package is the one that is installed on the console, so it is the only file the CI artifact carries now; the normal-identity package is still built and validated (identity, publisher, signature, package family name) before that, it just is not published. No `.cer` and no checksum file ride along either — the certificate on the console has not changed since 1.0.25.2x, so re-importing it is not part of installing this build.
 
 **Hard crash reports now say which launch they belong to.** The launch marker only survives when a session never reached its cleanup, so the report printed at the next start always describes an **earlier** launch. The marker carries `startedAt` and the log says so explicitly instead of leaving `phase=mod_load` next to a start that did not fail.
 

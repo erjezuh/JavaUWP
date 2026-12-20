@@ -164,3 +164,132 @@ was actually used.
 4. `main menu ready` minus `data freeze`: registries, data packs and the resource
    reload. This is the largest block on a big pack and it is Minecraft plus mods,
    not the launcher.
+
+## 1.0.25.28: what the launch was doing during the silence
+
+The 1.0.25.27 timeline could say **when** the launch went quiet and which line came
+before the hole. It could not say **why**, because a silence is by definition a
+period in which the game prints nothing. 1.0.25.28 records the missing half and
+joins all of it into one file.
+
+Everything below lands in the same `logs\current` directory as `mc_launch.log` and
+is rewritten on every launch:
+
+| File | Written by | Holds |
+| --- | --- | --- |
+| `startup_timing.txt` | launcher | one line per phase mark, appended mark by mark (1.0.25.27) |
+| `startup_log_timeline.txt` | launcher | every `latest.log` line with its millisecond offset (1.0.25.27) |
+| `startup_profile.txt` | diagnostic agent | per-thread stacks, sampled every 100 ms |
+| `jvm_gc.log` | HotSpot | GC pauses and safepoints with their uptime stamp |
+| `jvm_classes.log` | HotSpot | every class load, and the jar it came from |
+| `startup_gap_report.txt` | launcher | the four traces joined: each silence, with evidence |
+
+### The sampler
+
+`diagnostics\StartupProfiler.java` ships inside the agent jar the launcher already
+loaded for the temp-directory probe, so it costs no extra `-javaagent` and it is the
+first thing that exists in the JVM, before ModLauncher reads a single jar.
+
+It walks every live thread ten times a second and records two frames per sample: the
+top frame, and the first frame that is not JDK plumbing. That second one is the
+point — for a thread parked in `Unsafe.park` the JDK frames say nothing, while the
+frame below them names the class that asked for the wait. Stacks are de-duplicated
+into a table, so 3000 ticks of a 30 thread JVM stay in the low megabytes.
+
+It is deliberately inert with respect to what it measures:
+
+* it never loads a class, so it cannot initialise a mod, trigger a mixin or reorder
+  the class loading it is measuring;
+* it is one daemon thread at `MIN_PRIORITY`, it stops after 360 seconds (or when the
+  VM shuts down) and it writes its own cost into the report footer;
+* the cost is real and measurable: a stack sample is a stop-the-world VM operation,
+  roughly 1–3 % of the startup on this pack. The report prints the milliseconds it
+  spent inside the VM, and the protocol below says how to subtract it.
+
+### The JVM traces
+
+Two `-Xlog` files, both in `logs\current`:
+
+```
+-Xlog:gc*,safepoint=info:file=<LocalState>\logs\current\jvm_gc.log:uptime,level,tags
+-Xlog:class+load=info:file=<LocalState>\logs\current\jvm_classes.log:uptime
+```
+
+`gc*` plus `safepoint` separates "the JVM stopped the world to collect" from "the
+JVM stopped the world for something else". `class+load` records the source of each
+class, which is what turns "18 000 classes loaded during the hole" into "12 000 of
+them came out of `mods/foo.jar`".
+
+Both are written to a file rather than to stdout, so `latest.log` stays readable.
+Both can be switched off without rebuilding, because `jvm_args.txt` is applied after
+the launcher's own options:
+
+```
+-Xlog:class+load=off
+-Xlog:gc*=off
+-Dbanditvault.profile.seconds=0
+```
+
+`-Xlog` settings add up, so `=off` disables that one trace and leaves the others
+alone. HotSpot accepts a Windows path in `file=` (the drive colon is handled in
+`LogConfiguration::parse_command_line_arguments`) and a path it cannot open is a
+warning on stderr, never a failed launch.
+
+### The stall dumps
+
+A silence of eight seconds or more during the startup now triggers a full Java
+thread dump while the silence is *happening*, written into `mc_launch.log` with the
+silence length and the line before it:
+
+```
+Java thread dump begin: startup silent for 37.9 s after: [main/INFO] [mixin/]: Compatibility level JAVA_21
+```
+
+At most twelve of them, at least twenty seconds apart, and only during the first
+eight minutes. Each one is a `getAllStackTraces` safepoint, which is why they are
+rationed; the existing periodic dumps are unchanged.
+
+### The gap report
+
+`startup_gap_report.txt` is the deliverable. For every silence over one second —
+plus a named window for mod construction, from `Loading N mods:` to `Freezing data` —
+it prints the lines around the hole, the sampled thread share, the top frames, how
+many classes were loaded and from which jars, how much of the window was GC and
+safepoint time, and one verdict line built from those numbers:
+
+```
+== window 1: 182.4 s (offset 41000 -> 223400) ==
+before: [modloading-worker-0/INFO] [ne.ne.fm.lo.mo.ModLoader/LOADING]: Loading 124 mods:
+after : [modloading-worker-1/INFO] Freezing data
+threads: modloading-worker-0 41.2% | modloading-worker-1 22.7% | main 6.1% | ...
+  38.2% net.minecraft.core.Registry.register(Registry.java:412)
+  ...
+classes: 21403 loaded in the window from foo.jar 8213, bar.jar 3321, baz.jar 1204
+gc: 41 pauses, 2311 ms total, worst 132.0 ms (1.2% of the window); safepoints 5123, 4210 ms stop-the-world
+verdict: dominant "modloading-worker-0" (RUNNABLE, 41.2% of the samples) at Registry.register(Registry.java:412) (38.2%)
+```
+
+The verdict never names a mod from its name. It names a frame, a thread, a jar and a
+number, and those are the things a conclusion is allowed to be built on.
+
+The report is written twice: five seconds after `main menu ready`, when the startup
+is over and the game is idle, and again when the session ends. If the launch dies
+before the menu appears, the one from the previous launch is still there.
+
+### Measuring against 1.0.25.27
+
+The traces cost something, so the comparison needs two runs:
+
+1. Install the package, launch once and press **Play** with every trace on. Wait for
+   the main menu, then leave the game normally so the report is written a second
+   time. Keep `startup_gap_report.txt`, `startup_timing.txt` and `mc_launch.log`.
+2. Add the three switches above to `LocalState\jvm_args.txt`, launch again and note
+   `main menu ready` in `startup_timing.txt`. That number is the like-for-like
+   comparison with 1.0.25.27; the difference between the two runs is the cost of the
+   instrumentation, and the report's footer states the sampler's own share of it.
+3. The phases to compare are `mixin java 21` → `launch target` (the 37.9 s hole),
+   `lwjgl backend` → `narrator loaded` / the first mod UI line (the 32 s graphics
+   hole) and `mod construction` (the ~188 s block).
+
+`startup_gap_report.txt` is the only file needed to answer "where did the 188 seconds
+go". `mc_launch.log` is needed for the full stacks of the stall dumps.

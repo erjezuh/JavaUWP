@@ -32,6 +32,7 @@ on:
       - ".github/workflows/appx-verify.yml"
       - ".github/actions/**"
       - "MC.Xbox/**"
+      - "diagnostics/**"
       - "glfw_shim/**"
       - "mouse_support/**"
       - "patch/**"
@@ -294,30 +295,25 @@ jobs:
             exit 1
           }
 
-      - name: Stage APPX, certificate and checksum
+      # Exactly one file is published: the Edge-identity package, which is the one that
+      # is installed on the console. The normal-identity package is still built and
+      # validated above (its identity, signature and family name are asserted), it just
+      # is not uploaded, so the artifact is a single .appx and nothing else.
+      - name: Stage the single APPX
         shell: powershell
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "output\$env:APPX_FILE" "dist\BanditLauncher-verify.appx" -Force
-          Copy-Item "output\BanditVault-DevMode.cer" "dist\BanditVault-DevMode.cer" -Force
-          Copy-Item "output\BanditLauncher-EdgeSpoof_$env:APPX_VERSION.appx" "dist\BanditLauncher-EdgeSpoof.appx" -Force
-          Copy-Item "output\EdgeSpoof-DevMode.cer" "dist\EdgeSpoof-DevMode.cer" -Force
-          $lines = @()
-          foreach ($file in @("BanditLauncher-verify.appx", "BanditLauncher-EdgeSpoof.appx")) {
-            $hash = Get-FileHash "dist\$file" -Algorithm SHA256
-            $lines += "$($hash.Hash.ToLowerInvariant())  $file"
-          }
-          $lines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
+          $file = "BanditLauncher-EdgeSpoof_$env:APPX_VERSION.appx"
+          Copy-Item "output\$file" "dist\$file" -Force
+          $hash = (Get-FileHash "dist\$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Published package: $file"
+          Write-Host "SHA256: $hash"
+          "APPX_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Upload verified APPX
+      - name: Upload the verified APPX
         uses: actions/upload-artifact@v6
         with:
           name: BanditLauncher-verify-${{ env.APPX_VERSION }}
-          path: |
-            dist/BanditLauncher-verify.appx
-            dist/BanditVault-DevMode.cer
-            dist/BanditLauncher-EdgeSpoof.appx
-            dist/EdgeSpoof-DevMode.cer
-            dist/SHA256SUMS.txt
+          path: dist/BanditLauncher-EdgeSpoof_${{ env.APPX_VERSION }}.appx
           if-no-files-found: error
           retention-days: 14
