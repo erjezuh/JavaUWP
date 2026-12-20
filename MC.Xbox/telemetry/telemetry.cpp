@@ -763,6 +763,16 @@ void ReportHardCrash(const std::wstring& runtimeRoot) {
         a2w(crash.fingerprint.c_str()).c_str(),
         a2w(phase.c_str()).c_str(),
         a2w(parsed.source.c_str()).c_str());
+    // The marker only survives when a launch never reached its own cleanup, so this
+    // report always belongs to a session before the one that is starting now.
+    const std::wstring hardCrashStartedAt =
+        a2w(crashparse::MarkerValue(g_hardCrash.markerText, "startedAt").c_str());
+    if (!hardCrashStartedAt.empty()) {
+        WriteLogF(L"hard crash marker came from the launch started at %s; this report does not describe the current start",
+            hardCrashStartedAt.c_str());
+    } else {
+        WriteLog(L"hard crash marker came from an earlier launch without a start time; this report does not describe the current start");
+    }
 
     if (!Enabled()) return;
 

@@ -146,6 +146,15 @@ static int g_logTailerThreadCount = 0;
 static HANDLE g_redirectedStdoutHandle = INVALID_HANDLE_VALUE;
 static HANDLE g_redirectedStderrHandle = INVALID_HANDLE_VALUE;
 
+static std::wstring LaunchLocalTimeText() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t text[64];
+    swprintf(text, 64, L"%04u-%02u-%02u %02u:%02u:%02u",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    return text;
+}
+
 static const ULONGLONG kLogTailerFastWindowMs = 120000;
 static const DWORD kLogTailerFastPollMs = 250;
 static const DWORD kLogTailerIdlePollMs = 2000;
@@ -280,7 +289,11 @@ static const StartupMilestone kStartupMilestones[] = {
     { L"modlauncher start",   L"modlauncher running",      nullptr },
     { L"mod discovery",       L"found mod file",           nullptr },
     { L"mod list ready",      L"loading ",                 L" mods" },
+    { L"mod construction",    L"mod construction took",    nullptr },
+    { L"mod construction",    L"completed construction",    nullptr },
     { L"data freeze",         L"freezing data",            nullptr },
+    { L"data unfreeze",       L"unfreezing data",          nullptr },
+    { L"load events sent",    L"sending load",             nullptr },
     { L"resource reload",     L"reloading resourcemanager", nullptr },
     { L"texture atlases",     L"created:",                 L"atlas" },
     { L"main menu ready",     L"sound engine started",     nullptr },
@@ -291,6 +304,117 @@ static std::wstring ToLowerForMilestones(const std::wstring& text) {
     std::wstring lower = text;
     for (wchar_t& ch : lower) ch = static_cast<wchar_t>(towlower(ch));
     return lower;
+}
+
+// ---------------------------------------------------------------------------
+// Startup log timeline
+//
+// The phase marks say how long a stage took; this says what the game was doing
+// inside it. Every line of latest.log is appended to startup_log_timeline.txt
+// prefixed with its millisecond offset, and the largest silences between two
+// consecutive lines are written into startup_timing.txt at the end of the
+// session. A mod waiting on a socket, a lock or a 40 second class load shows up
+// as a hole in that timeline with the exact line before it.
+// ---------------------------------------------------------------------------
+
+struct TimelineGap {
+    long long ms = 0;
+    std::wstring before;
+    std::wstring after;
+};
+
+std::mutex g_timelineMutex;
+std::ofstream g_timelineFile;
+bool g_timelineDisabled = false;
+bool g_timelineOpened = false;
+long long g_timelineBytes = 0;
+long long g_timelineLastMs = 0;
+std::wstring g_timelineLastLine;
+std::vector<TimelineGap> g_timelineGaps;
+bool g_timelineFlushed = false;
+
+constexpr long long kTimelineMaxBytes = 16LL * 1024 * 1024;
+constexpr size_t kTimelineGapCount = 12;
+
+static std::wstring StartupTimelinePath() {
+    return GetEnvVarString(L"MC_LOG_DIR") + L"\\startup_log_timeline.txt";
+}
+
+static void RememberTimelineGap(long long gapMs, const std::wstring& before, const std::wstring& after) {
+    if (gapMs < 1000) return;
+    TimelineGap gap;
+    gap.ms = gapMs;
+    gap.before = before;
+    gap.after = after;
+    g_timelineGaps.push_back(gap);
+    std::sort(g_timelineGaps.begin(), g_timelineGaps.end(),
+        [](const TimelineGap& left, const TimelineGap& right) { return left.ms > right.ms; });
+    if (g_timelineGaps.size() > kTimelineGapCount) g_timelineGaps.resize(kTimelineGapCount);
+}
+
+static void RecordStartupTimelineText(const std::wstring& text) {
+    std::lock_guard<std::mutex> lock(g_timelineMutex);
+    if (g_timelineDisabled) return;
+
+    if (!g_timelineOpened) {
+        g_timelineOpened = true;
+        g_timelineFile.open(StartupTimelinePath(), std::ios::binary | std::ios::trunc);
+        if (!g_timelineFile) {
+            g_timelineDisabled = true;
+            return;
+        }
+    }
+    if (g_timelineBytes >= kTimelineMaxBytes) return;
+
+    size_t start = 0;
+    while (start < text.size()) {
+        size_t end = text.find(L'\n', start);
+        if (end == std::wstring::npos) end = text.size();
+        std::wstring line = text.substr(start, end - start);
+        start = end + 1;
+        while (!line.empty() && (line.back() == L'\r' || line.back() == L' ')) line.pop_back();
+        if (line.empty()) continue;
+
+        const long long ms = startup::ElapsedMs();
+        if (g_timelineLastMs > 0) RememberTimelineGap(ms - g_timelineLastMs, g_timelineLastLine, line);
+        g_timelineLastMs = ms;
+        g_timelineLastLine = line;
+
+        std::string wide8;
+        const int size = WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()),
+            nullptr, 0, nullptr, nullptr);
+        if (size > 0) {
+            wide8.resize(static_cast<size_t>(size));
+            WideCharToMultiByte(CP_UTF8, 0, line.c_str(), static_cast<int>(line.size()),
+                wide8.data(), size, nullptr, nullptr);
+        }
+        char prefix[32];
+        const int prefixLen = sprintf_s(prefix, "%8lld\t", ms);
+        g_timelineFile.write(prefix, prefixLen);
+        g_timelineFile.write(wide8.data(), static_cast<std::streamsize>(wide8.size()));
+        g_timelineFile.put('\n');
+        g_timelineBytes += prefixLen + static_cast<long long>(wide8.size()) + 1;
+    }
+    g_timelineFile.flush();
+}
+
+static void FlushStartupTimelineGaps() {
+    std::vector<TimelineGap> gaps;
+    {
+        std::lock_guard<std::mutex> lock(g_timelineMutex);
+        if (g_timelineFlushed) return;
+        g_timelineFlushed = true;
+        gaps = g_timelineGaps;
+        if (g_timelineFile.is_open()) g_timelineFile.flush();
+    }
+    if (gaps.empty()) return;
+    startup::Mark(L"slowest silences in latest.log");
+    for (const TimelineGap& gap : gaps) {
+        wchar_t line[512];
+        const std::wstring before = gap.before.size() > 90 ? gap.before.substr(0, 90) : gap.before;
+        swprintf(line, 512, L"gap %6.1f s after: %s", static_cast<double>(gap.ms) / 1000.0, before.c_str());
+        startup::Mark(line);
+    }
 }
 
 static void ScanLogForStartupMilestones(const std::wstring& label, const std::wstring& text) {
@@ -332,6 +456,7 @@ static void LogUtf8Chunk(const std::wstring& label, const char* data, DWORD leng
     }
     if (!wide.empty()) {
         ScanLogForStartupMilestones(label, wide);
+        if (label == L"latest.log") RecordStartupTimelineText(wide);
         WriteLogF(L"%s:\n%s", label.empty() ? L"log" : label.c_str(), wide.c_str());
     }
 }
@@ -447,6 +572,7 @@ static bool StartLogTailers(const std::vector<LogTailerConfig>& configs) {
 }
 
 static void StopLogTailers() {
+    FlushStartupTimelineGaps();
     if (InterlockedExchange(&g_logTailerRunning, 0) == 0) return;
     for (int i = 0; i < g_logTailerThreadCount; ++i) {
         if (!g_logTailerThreads[i]) continue;
@@ -1104,12 +1230,13 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     vmOptionStorage.reserve(64);
     // 5120 MB app budget on series s dev mode, so a 3G heap that never resizes fits
     vmOptionStorage.push_back("-Xmx3G");
-    // A 100 mod pack allocates most of its heap while the loader is registering
-    // blocks, items and models. Starting at 512M made G1 grow the heap in steps
-    // during exactly that window, so the launcher commits the size the pack ends up
-    // using anyway. -Xmx is unchanged: this is about when the memory is committed,
-    // not how much is allowed.
-    vmOptionStorage.push_back("-Xms2G");
+    // 512M made G1 grow the heap in steps while the loader registered blocks and
+    // models, but committing 2G up front leaves less headroom in the 5120 MB app
+    // budget for mesa and the driver, which is where the D3DKMT failures come from
+    // when a 100 mod pack sits at 4.2 GB. 1G is the compromise; jvm_args.txt can
+    // override it on the console for a measurement without rebuilding.
+    const std::string xmsOption = "-Xms1G";
+    vmOptionStorage.push_back(xmsOption);
     vmOptionStorage.push_back("-XX:MaxDirectMemorySize=512M");
 
     // ignoreUnrecognized is JNI_FALSE, so a typo in jvm_args.txt would stop it booting
@@ -1129,7 +1256,8 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
     // mods and forge still call System.gc() in a few places; a full collection in
     // the middle of startup costs seconds and gains nothing
     vmOptionStorage.push_back("-XX:+DisableExplicitGC");
-    WriteLog(L"JVM heap: -Xmx3G -Xms2G -XX:MaxDirectMemorySize=512M, G1 at 50ms pause target, parallel ref processing, explicit GCs ignored");
+    WriteLogF(L"JVM heap: -Xmx3G %s -XX:MaxDirectMemorySize=512M, G1 at 50ms pause target, parallel ref processing, explicit GCs ignored",
+        a2w(xmsOption.c_str()).c_str());
     vmOptionStorage.push_back("--enable-native-access=ALL-UNNAMED");
     // Run before Minecraft/ForgeRust so Java-level temp access checks are captured
     // independently of the native Win32 write probe above.
@@ -1245,6 +1373,10 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
         WriteLog(L"Forge legacyClassPath aligned with game classpath");
     }
     vmOptionStorage.push_back("-Duser.dir=" + w2a(fwd(gameDir)));
+    // UWP has no writable user profile, so anything asking for user.home (skin
+    // caches, config helpers, javafml's own scratch files) used to get an empty or
+    // read-only path and fall back to retries or silent failures.
+    vmOptionStorage.push_back("-Duser.home=" + w2a(fwd(gameDir)));
     vmOptionStorage.push_back("-Dlog4j.configurationFile=" + w2a(FileUriFromPath(logConfigPath)));
     vmOptionStorage.push_back("-XX:ErrorFile=" + w2a(fwd(gameDir + L"\\hs_err_pid%p.log")));
 
@@ -1259,7 +1391,12 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
             L"#\n"
             L"# These are appended after the launcher's own options, so anything set here\n"
             L"# overrides the built in value. The built ins are:\n"
-            L"#   -Xmx3G -Xms2G -XX:MaxDirectMemorySize=512M\n"
+            L"#   -Xmx3G -Xms1G -XX:MaxDirectMemorySize=512M\n"
+            L"#\n"
+            L"# The heap starts at 1G and may grow to 3G. A larger starting size avoids\n"
+            L"# growing while the loader registers blocks, but it also commits memory up\n"
+            L"# front out of the 5120 MB app budget that mesa and the driver need.\n"
+            L"#-Xms2G\n"
             L"#   -XX:+UseG1GC -XX:+PerfDisableSharedMem\n"
             L"#   -XX:MaxGCPauseMillis=50 -XX:G1NewSizePercent=20\n"
             L"#   -XX:G1ReservePercent=20 -XX:G1HeapRegionSize=32M\n"
@@ -1475,7 +1612,8 @@ bool RunEmbeddedMinecraft(const std::wstring& exeDir,
         L"launcherBuild=" + telemetry::LauncherBuild() + L"\n" +
         L"loader=" + loader + L"\n" +
         L"loaderVersion=" + loaderVersion + L"\n" +
-        L"modsetHash=" + modsetHash + L"\n");
+        L"modsetHash=" + modsetHash + L"\n" +
+        L"startedAt=" + LaunchLocalTimeText() + L"\n");
     DeleteFileW(LaunchSuspendedMarkerPath(exeDir).c_str());
 
     telemetry::LaunchContext telemetryContext;

@@ -26,9 +26,11 @@ Notable changes to Bandit Launcher. Nightly packages are numbered by build revis
 
 ### Added
 
+**`startup_log_timeline.txt` and the slowest silences.** The phase marks say how long a stage took; they cannot say what happened inside it. The log tailer now writes every `latest.log` line with its millisecond offset to `startup_log_timeline.txt`, and at the end of the session the launcher ranks the largest silences between two consecutive lines into `startup_timing.txt`. A mod blocked on a socket, a lock or a 40 second class load shows up as a hole with the exact line and thread before it. Phase marks also cover mod construction, unfreeze and the load events.
+
 **Startup timing you can read after the fact.** Every launch writes `startup_timing.txt` next to `mc_launch.log`, one line per phase as it happens: launcher ready, play pressed, runtime verification, classpath, JVM preload, JVM creation, loader artefacts, main invocation, and then the phases the game itself reports in `latest.log` (game bootstrap, ModLauncher, mod discovery, mod list, data freeze, resource reload, texture atlases, main menu). The log watcher that feeds the launch screen does the matching, so nothing is injected into the game. A launch that hangs still leaves the record of how far it got. See [docs/STARTUP.md](docs/STARTUP.md).
 
-**The heap is committed before the pack starts allocating.** `-Xms` went from 512M to 2G with `-Xmx3G` unchanged, plus `-XX:+ParallelRefProcEnabled` and `-XX:+DisableExplicitGC`: G1 was growing the heap in steps while NeoForge registered blocks and models, reference processing ran serially, and a stray `System.gc()` from a mod during startup cost seconds.
+**A writable `user.home`, and a heap that leaves room for the GPU driver.** UWP has no writable user profile, so every mod asking for `user.home` (skin and config caches) got an empty or read-only path; it now points at the game directory. `-Xms` is back to 1G: committing 2G up front was taking headroom from mesa and the driver in the 5120 MB app budget, which is where the D3DKMT failures appear on a pack that already sits at 4.2 GB. `jvm_args.txt` still overrides it per launch.
 
 **Update every mod of a profile to the newest stable build.** The profile panel has an **Update mods** button. It hashes the jars installed in that profile, asks Modrinth's batch endpoint (`POST /v2/version_files/update`) for the newest file matching the profile's loader and Minecraft version, and falls back to the newest *release* of the project when the newest build is a beta or an alpha. The jar hashes are the key, so mods that arrived inside an imported modpack — those have no install record — are matched too, while jars Modrinth does not know (CurseForge-only or hand-built) are skipped and counted. Each candidate is downloaded to a temporary file, checked against its `sha1`, then swapped in and the previous jar and its install record removed, so a version bump never leaves two copies of the same mod in `mods`. The button reports how many mods were updated, already current, skipped or failed.
 
@@ -49,6 +51,9 @@ Notable changes to Bandit Launcher. Nightly packages are numbered by build revis
 **Launcher clicks survive a slow frame.** The click latch required the previous frame to have seen the button up, so a press and release consumed in the same frame could be dropped, and the host state was only published after the first sample arrived.
 
 ### Changed
+
+**Hard crash reports now say which launch they belong to.** The launch marker only survives when a session never reached its cleanup, so the report printed at the next start always describes an **earlier** launch. The marker carries `startedAt` and the log says so explicitly instead of leaving `phase=mod_load` next to a start that did not fail.
+
 
 **Rebuilds only redo what actually changed, and an incremental verification build went from 18m37s to 3m25s.** Every compiled artefact already carried a content stamp, but each stamp hashed all of `build.ps1`, so touching the packaging code recompiled the launcher. `MC.Xbox.exe` now has its own script (`MC.Xbox\build_mcxbox.ps1`) and the Java patch stamps hash the function that builds them, so an unrelated edit costs seconds instead of a full native rebuild. `build.ps1 -Phase compile|package` splits the pipeline into stages, and each run prints a per-stage timing table that also lands in the Actions step summary. The packaged JREs are copied with `robocopy` (parallel, `jmods` skipped, unchanged runtimes skipped).
 

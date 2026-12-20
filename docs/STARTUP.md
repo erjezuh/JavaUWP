@@ -110,6 +110,46 @@ eight) and reports progress from the launch thread, so the screen keeps updating
   `System.gc()` in a few places and a full collection in the middle of startup
   costs seconds.
 
+## The log timeline and the slowest silences
+
+`startup_log_timeline.txt` (next to `startup_timing.txt`) holds **every line of
+`latest.log` prefixed with its millisecond offset**:
+
+```
+    9021	[Render thread/INFO] Loading Minecraft 1.21.1 with NeoForge 21.1.268
+   11204	[modloading-worker-3/INFO] Found mod file ...
+  196626	[modloading-worker-0/INFO] Loading 123 mods:
+  196640	[modloading-worker-0/INFO] ...
+```
+
+At the end of the session the launcher ranks the **largest silences** between two
+consecutive lines and writes them into `startup_timing.txt`:
+
+```
+slowest silences in latest.log                   196700 ms   +0 ms
+gap    5.2 s after: [modloading-worker-0/INFO] ...  196712 ms    +12 ms
+gap  185.7 s after: [modloading-worker-3/INFO] ...  196740 ms    +28 ms
+```
+
+A gap is a period where the game printed nothing. That is where a lock, a socket
+timeout, a class load or a jar scan lives, and the line before the gap names the
+thread and the mod that was busy. The file is capped at 16 MB per launch.
+
+## Verifying on the console without rebuilding
+
+`LocalState\jvm_args.txt` is applied **after** the launcher's own options, so a
+line there overrides them (the launcher logs `jvm_args.txt OVERRIDES the built in
+heap setting` when it does). That is the knob for measuring:
+
+```
+-Xms3G
+-XX:+UseSerialGC
+-Xlog:gc:file=D:/gc.log:time,uptime
+```
+
+Every option is logged as `jvm_args.txt applying: ...`, so the launch log says what
+was actually used.
+
 ## Reading a slow launch
 
 1. `runtime verify done` minus `runtime verify start`: if this is large on the
